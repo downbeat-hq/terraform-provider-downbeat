@@ -1,0 +1,305 @@
+package provider
+
+import (
+	"context"
+
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/downbeat-hq/terraform-provider-downbeat/internal/client"
+)
+
+var (
+	_ resource.ResourceWithConfigure   = (*checkResource)(nil)
+	_ resource.ResourceWithImportState = (*checkResource)(nil)
+)
+
+func newCheckResource() resource.Resource { return &checkResource{} }
+
+type checkResource struct{ client *client.Client }
+
+type checkModel struct {
+	ID                types.String `tfsdk:"id"`
+	Name              types.String `tfsdk:"name"`
+	Cron              types.String `tfsdk:"cron"`
+	IntervalSeconds   types.Int64  `tfsdk:"interval_seconds"`
+	TimeZone          types.String `tfsdk:"time_zone"`
+	GraceSeconds      types.Int64  `tfsdk:"grace_seconds"`
+	MaxRuntimeSeconds types.Int64  `tfsdk:"max_runtime_seconds"`
+	AlertEmails       types.Set    `tfsdk:"alert_emails"`
+	ChannelIDs        types.Set    `tfsdk:"channel_ids"`
+	Paused            types.Bool   `tfsdk:"paused"`
+	Status            types.String `tfsdk:"status"`
+	PingURL           types.String `tfsdk:"ping_url"`
+	CreatedAt         types.String `tfsdk:"created_at"`
+}
+
+func (r *checkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_check"
+}
+
+func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	resp.Schema = schema.Schema{
+		MarkdownDescription: "A check watches one scheduled job. It expects pings on a cron schedule or at an interval, " +
+			"and goes down (and alerts) when a ping is late, missing or reports failure. Needs an `editor` key.\n\n" +
+			"Checks that the Kubernetes agent makes follow their CronJobs; manage those with the agent's annotations, not here.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "The check's id.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"name": schema.StringAttribute{
+				Required: true, MarkdownDescription: "What the job is, 1 to 200 characters.",
+				Validators: []validator.String{stringvalidator.LengthBetween(1, 200)},
+			},
+			"cron": schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "Cron expression: five fields, or a macro such as `@daily`, in `time_zone`. " +
+					"Exactly one of `cron` and `interval_seconds` must be set.",
+				Validators: []validator.String{
+					stringvalidator.LengthAtLeast(1),
+					stringvalidator.ExactlyOneOf(path.MatchRoot("cron"), path.MatchRoot("interval_seconds")),
+				},
+			},
+			"interval_seconds": schema.Int64Attribute{
+				Optional:            true,
+				MarkdownDescription: "Expected seconds between pings, for jobs that run at a fixed interval.",
+				Validators:          []validator.Int64{int64validator.AtLeast(1)},
+			},
+			"time_zone": schema.StringAttribute{
+				Optional: true, Computed: true, Default: stringdefault.StaticString("UTC"),
+				MarkdownDescription: "IANA time zone the cron expression runs in, e.g. `Europe/Berlin`. Default `UTC`.",
+			},
+			"grace_seconds": schema.Int64Attribute{
+				Optional: true, Computed: true, Default: int64default.StaticInt64(300),
+				MarkdownDescription: "How long after the expected time a ping may still arrive before the check goes down. Default 300.",
+				Validators:          []validator.Int64{int64validator.AtLeast(0)},
+			},
+			"max_runtime_seconds": schema.Int64Attribute{
+				Optional: true, Computed: true, Default: int64default.StaticInt64(0),
+				MarkdownDescription: "Longest a run may take after its start ping before the check goes down. 0 (the default) for no limit.",
+				Validators:          []validator.Int64{int64validator.AtLeast(0)},
+			},
+			"alert_emails": schema.SetAttribute{
+				ElementType: types.StringType, Optional: true, Computed: true,
+				Default:             setdefault.StaticValue(emptySet(types.StringType)),
+				MarkdownDescription: "Email addresses that get alerts. Give plain addresses (`ops@example.com`).",
+			},
+			"channel_ids": schema.SetAttribute{
+				ElementType: types.Int64Type, Optional: true, Computed: true,
+				Default:             setdefault.StaticValue(emptySet(types.Int64Type)),
+				MarkdownDescription: "Ids of the Slack, Telegram and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`.",
+			},
+			"paused": schema.BoolAttribute{
+				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+				MarkdownDescription: "A paused check expects no pings and sends no alerts. Pings are still stored.",
+			},
+			"status": schema.StringAttribute{
+				Computed: true,
+				MarkdownDescription: "`new` (no ping yet), `up`, `running`, `down` or `paused`, " +
+					"as of the last refresh.",
+			},
+			"ping_url": schema.StringAttribute{
+				Computed: true, Sensitive: true,
+				MarkdownDescription: "Where the job pings, e.g. `curl -fsS -m 10 --retry 5 $PING_URL`. Anyone with it can ping, so it is sensitive.",
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+			"created_at": schema.StringAttribute{
+				Computed: true, MarkdownDescription: "When the check was made (RFC 3339).",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			},
+		},
+	}
+}
+
+func (r *checkResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.client = resourceClient(req, resp)
+}
+
+// fromAPI fills m from the API's check.
+func (m *checkModel) fromAPI(ctx context.Context, c client.Check, diags *diag.Diagnostics) {
+	m.ID = types.StringValue(c.ID)
+	m.Name = types.StringValue(c.Name)
+	m.Cron, m.IntervalSeconds = types.StringNull(), types.Int64Null()
+	if c.Cron != "" {
+		m.Cron = types.StringValue(c.Cron)
+	}
+	if c.IntervalSeconds != 0 {
+		m.IntervalSeconds = types.Int64Value(c.IntervalSeconds)
+	}
+	m.TimeZone = types.StringValue(c.TimeZone)
+	m.GraceSeconds = types.Int64Value(c.GraceSeconds)
+	m.MaxRuntimeSeconds = types.Int64Value(c.MaxRuntimeSeconds)
+	m.AlertEmails = stringSet(ctx, c.AlertEmails, diags)
+	m.ChannelIDs = int64Set(ctx, c.ChannelIDs, diags)
+	m.Paused = types.BoolValue(c.Status == "paused")
+	m.Status = types.StringValue(c.Status)
+	m.PingURL = types.StringValue(c.PingURL)
+	m.CreatedAt = timeString(c.CreatedAt)
+}
+
+func (m checkModel) lists(ctx context.Context, diags *diag.Diagnostics) (emails []string, channels []int64) {
+	emails, channels = []string{}, []int64{}
+	if !m.AlertEmails.IsNull() && !m.AlertEmails.IsUnknown() {
+		diags.Append(m.AlertEmails.ElementsAs(ctx, &emails, false)...)
+	}
+	if !m.ChannelIDs.IsNull() && !m.ChannelIDs.IsUnknown() {
+		diags.Append(m.ChannelIDs.ElementsAs(ctx, &channels, false)...)
+	}
+	return emails, channels
+}
+
+func (r *checkResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan checkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	emails, channels := plan.lists(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	grace := plan.GraceSeconds.ValueInt64()
+	in := client.NewCheck{
+		Name:              plan.Name.ValueString(),
+		Cron:              plan.Cron.ValueString(),
+		IntervalSeconds:   plan.IntervalSeconds.ValueInt64(),
+		TimeZone:          plan.TimeZone.ValueString(),
+		GraceSeconds:      &grace,
+		MaxRuntimeSeconds: plan.MaxRuntimeSeconds.ValueInt64(),
+		AlertEmails:       emails,
+		ChannelIDs:        channels,
+	}
+	c, err := r.client.CreateCheck(ctx, in)
+	if err != nil {
+		apiError(&resp.Diagnostics, "create check", err)
+		return
+	}
+	// Save the id at once, so a failure below leaves a check Terraform
+	// knows about rather than an orphan.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), c.ID)...)
+	if plan.Paused.ValueBool() {
+		if c, err = r.client.SetPaused(ctx, c.ID, true); err != nil {
+			apiError(&resp.Diagnostics, "pause check", err)
+			return
+		}
+	}
+	plan.fromAPI(ctx, c, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+}
+
+func (r *checkResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state checkModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	c, err := r.client.GetCheck(ctx, state.ID.ValueString())
+	if client.IsNotFound(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	if err != nil {
+		apiError(&resp.Diagnostics, "read check", err)
+		return
+	}
+	state.fromAPI(ctx, c, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
+}
+
+func (r *checkResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state checkModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id := state.ID.ValueString()
+
+	// Send only what changed: a schedule change works the deadline out
+	// again, so it is not sent when the schedule stays the same.
+	var patch client.CheckPatch
+	changed := false
+	if !plan.Name.Equal(state.Name) {
+		patch.Name, changed = plan.Name.ValueStringPointer(), true
+	}
+	if !plan.Cron.Equal(state.Cron) || !plan.IntervalSeconds.Equal(state.IntervalSeconds) {
+		if !plan.Cron.IsNull() {
+			patch.Cron = plan.Cron.ValueStringPointer()
+		} else {
+			patch.IntervalSeconds = plan.IntervalSeconds.ValueInt64Pointer()
+		}
+		changed = true
+	}
+	if !plan.TimeZone.Equal(state.TimeZone) {
+		patch.TimeZone, changed = plan.TimeZone.ValueStringPointer(), true
+	}
+	if !plan.GraceSeconds.Equal(state.GraceSeconds) {
+		patch.GraceSeconds, changed = plan.GraceSeconds.ValueInt64Pointer(), true
+	}
+	if !plan.MaxRuntimeSeconds.Equal(state.MaxRuntimeSeconds) {
+		patch.MaxRuntimeSeconds, changed = plan.MaxRuntimeSeconds.ValueInt64Pointer(), true
+	}
+	emails, channels := plan.lists(ctx, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !plan.AlertEmails.Equal(state.AlertEmails) {
+		patch.AlertEmails, changed = &emails, true
+	}
+	if !plan.ChannelIDs.Equal(state.ChannelIDs) {
+		patch.ChannelIDs, changed = &channels, true
+	}
+
+	var (
+		c   client.Check
+		err error
+	)
+	if changed {
+		if c, err = r.client.UpdateCheck(ctx, id, patch); err != nil {
+			apiError(&resp.Diagnostics, "update check", err)
+			return
+		}
+	}
+	if !plan.Paused.Equal(state.Paused) {
+		if c, err = r.client.SetPaused(ctx, id, plan.Paused.ValueBool()); err != nil {
+			apiError(&resp.Diagnostics, "pause or resume check", err)
+			return
+		}
+	}
+	if c.ID == "" {
+		if c, err = r.client.GetCheck(ctx, id); err != nil {
+			apiError(&resp.Diagnostics, "read check", err)
+			return
+		}
+	}
+	plan.fromAPI(ctx, c, &resp.Diagnostics)
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+}
+
+func (r *checkResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state checkModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := r.client.DeleteCheck(ctx, state.ID.ValueString()); err != nil && !client.IsNotFound(err) {
+		apiError(&resp.Diagnostics, "delete check", err)
+	}
+}
+
+func (r *checkResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
