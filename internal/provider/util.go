@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -80,3 +81,5 @@ type (
 	attrType  = attr.Type
 	attrValue = attr.Value
 )
+
+func asAPIError(err error, target **client.Error) bool { return errors.As(err, target) }

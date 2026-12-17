@@ -375,3 +375,63 @@ func (c *Client) CreateKey(ctx context.Context, serviceAccountID, name, role str
 func (c *Client) RevokeKey(ctx context.Context, serviceAccountID, keyID string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/service-accounts/"+url.PathEscape(serviceAccountID)+"/keys/"+url.PathEscape(keyID), nil, nil)
 }
+
+// ---- maintenance windows ----
+
+// Window is a maintenance window: alerts are held back while it is active.
+type Window struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	StartsAt  time.Time `json:"starts_at"`
+	EndsAt    time.Time `json:"ends_at"`
+	State     string    `json:"state"`
+	AllChecks bool      `json:"all_checks"`
+	CheckIDs  []string  `json:"check_ids"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// NewWindow is the body that creates a window.
+type NewWindow struct {
+	Name      string    `json:"name"`
+	StartsAt  time.Time `json:"starts_at"`
+	EndsAt    time.Time `json:"ends_at"`
+	AllChecks bool      `json:"all_checks"`
+	CheckIDs  []string  `json:"check_ids"`
+}
+
+// WindowPatch changes the fields that are set.
+type WindowPatch struct {
+	Name      *string    `json:"name,omitempty"`
+	StartsAt  *time.Time `json:"starts_at,omitempty"`
+	EndsAt    *time.Time `json:"ends_at,omitempty"`
+	AllChecks *bool      `json:"all_checks,omitempty"`
+	CheckIDs  *[]string  `json:"check_ids,omitempty"`
+}
+
+func (c *Client) GetWindow(ctx context.Context, id string) (Window, error) {
+	var w Window
+	err := c.do(ctx, http.MethodGet, "/api/v1/maintenance/"+url.PathEscape(id), nil, &w)
+	return w, err
+}
+
+func (c *Client) CreateWindow(ctx context.Context, in NewWindow) (Window, error) {
+	var w Window
+	err := c.do(ctx, http.MethodPost, "/api/v1/maintenance", in, &w)
+	return w, err
+}
+
+func (c *Client) UpdateWindow(ctx context.Context, id string, in WindowPatch) (Window, error) {
+	var w Window
+	err := c.do(ctx, http.MethodPatch, "/api/v1/maintenance/"+url.PathEscape(id), in, &w)
+	return w, err
+}
+
+func (c *Client) EndWindow(ctx context.Context, id string) (Window, error) {
+	var w Window
+	err := c.do(ctx, http.MethodPost, "/api/v1/maintenance/"+url.PathEscape(id)+"/end", nil, &w)
+	return w, err
+}
+
+func (c *Client) DeleteWindow(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/maintenance/"+url.PathEscape(id), nil, nil)
+}
