@@ -25,6 +25,7 @@ var (
 	_ resource.ResourceWithConfigure      = (*windowResource)(nil)
 	_ resource.ResourceWithImportState    = (*windowResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*windowResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*windowResource)(nil)
 )
 
 func newWindowResource() resource.Resource { return &windowResource{} }
@@ -49,7 +50,8 @@ func (r *windowResource) Metadata(_ context.Context, req resource.MetadataReques
 func (r *windowResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A maintenance window: while it is active, the checks it covers send no alerts. Needs an `editor` key.\n\n" +
-			"A window that has ended cannot change: remove it from the configuration (destroying it deletes it from the history). " +
+			"A window that has ended cannot change: if its settings change after it ended (for example it was ended early in the interface), Terraform replaces it with a new window. " +
+			"Remove past windows from the configuration; destroying one deletes it from the history. " +
 			"Destroying an active window ends it first, so alerts start again.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -91,6 +93,37 @@ func (r *windowResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 
 func (r *windowResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = resourceClient(req, resp)
+}
+
+// ModifyPlan replaces a window that has ended when its settings change:
+// Downbeat cannot change an ended window, e.g. one ended early in the
+// interface, so the configuration is met with a new window instead.
+func (r *windowResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return // create or destroy
+	}
+	var state, plan windowModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() || state.State.ValueString() != "ended" {
+		return
+	}
+	changed := map[string]bool{
+		"name":       !plan.Name.Equal(state.Name),
+		"all_checks": !plan.AllChecks.Equal(state.AllChecks),
+		"check_ids":  !plan.CheckIDs.Equal(state.CheckIDs),
+	}
+	if eq, _ := state.StartsAt.StringSemanticEquals(ctx, plan.StartsAt); !eq {
+		changed["starts_at"] = true
+	}
+	if eq, _ := state.EndsAt.StringSemanticEquals(ctx, plan.EndsAt); !eq {
+		changed["ends_at"] = true
+	}
+	for _, attr := range []string{"name", "starts_at", "ends_at", "all_checks", "check_ids"} {
+		if changed[attr] {
+			resp.RequiresReplace = append(resp.RequiresReplace, path.Root(attr))
+		}
+	}
 }
 
 func (r *windowResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {

@@ -4,14 +4,14 @@ page_title: "downbeat_maintenance_window Resource - downbeat"
 subcategory: ""
 description: |-
   A maintenance window: while it is active, the checks it covers send no alerts. Needs an editor key.
-  A window that has ended cannot change: remove it from the configuration (destroying it deletes it from the history). Destroying an active window ends it first, so alerts start again.
+  A window that has ended cannot change: if its settings change after it ended (for example it was ended early in the interface), Terraform replaces it with a new window. Remove past windows from the configuration; destroying one deletes it from the history. Destroying an active window ends it first, so alerts start again.
 ---
 
 # downbeat_maintenance_window (Resource)
 
 A maintenance window: while it is active, the checks it covers send no alerts. Needs an `editor` key.
 
-A window that has ended cannot change: remove it from the configuration (destroying it deletes it from the history). Destroying an active window ends it first, so alerts start again.
+A window that has ended cannot change: if its settings change after it ended (for example it was ended early in the interface), Terraform replaces it with a new window. Remove past windows from the configuration; destroying one deletes it from the history. Destroying an active window ends it first, so alerts start again.
 
 ## Example Usage
 
