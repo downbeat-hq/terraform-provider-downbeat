@@ -95,12 +95,13 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"alert_emails": schema.SetAttribute{
 				ElementType: types.StringType, Optional: true, Computed: true,
 				Default:             setdefault.StaticValue(emptySet(types.StringType)),
-				MarkdownDescription: "Email addresses that get alerts. Give plain addresses (`ops@example.com`).",
+				MarkdownDescription: "Email addresses that get alerts. Give plain addresses (`ops@example.com`). Leaving it out means none.",
 			},
 			"channel_ids": schema.SetAttribute{
 				ElementType: types.Int64Type, Optional: true, Computed: true,
 				Default:             setdefault.StaticValue(emptySet(types.Int64Type)),
-				MarkdownDescription: "Ids of the Slack, Telegram and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`.",
+				MarkdownDescription: "Ids of the Slack, Telegram and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`. " +
+					"Terraform owns the whole list: leaving it out means no channels, so a channel ticked in the interface is removed on the next apply.",
 			},
 			"paused": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
