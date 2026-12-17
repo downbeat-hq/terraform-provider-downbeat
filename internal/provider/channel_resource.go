@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	_ resource.ResourceWithConfigure   = (*channelResource)(nil)
-	_ resource.ResourceWithImportState = (*channelResource)(nil)
+	_ resource.ResourceWithConfigure      = (*channelResource)(nil)
+	_ resource.ResourceWithImportState    = (*channelResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*channelResource)(nil)
 )
 
 func newChannelResource() resource.Resource { return &channelResource{} }
@@ -30,6 +31,8 @@ type channelModel struct {
 	ID            types.String `tfsdk:"id"`
 	Kind          types.String `tfsdk:"kind"`
 	URL           types.String `tfsdk:"url"`
+	UserKey       types.String `tfsdk:"user_key"`
+	Token         types.String `tfsdk:"token"`
 	Name          types.String `tfsdk:"name"`
 	Target        types.String `tfsdk:"target"`
 	SigningSecret types.String `tfsdk:"signing_secret"`
@@ -49,7 +52,7 @@ func replaceIfKnown(_ context.Context, req planmodifier.StringRequest, resp *str
 
 func (r *channelResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A Slack or webhook alert channel. Checks alert it when they list its id in `channel_ids`. Needs an `editor` key.\n\n" +
+		MarkdownDescription: "A Slack, webhook, ntfy or Pushover alert channel. Checks alert it when they list its id in `channel_ids`. Needs an `editor` key.\n\n" +
 			"Telegram chats are connected in the Downbeat interface, through the Downbeat bot; read them with the `downbeat_channel` data source.\n\n" +
 			"Webhooks get a JSON POST signed with `Downbeat-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of \"<t>.<body>\">` using `signing_secret`.",
 		Attributes: map[string]schema.Attribute{
@@ -58,18 +61,34 @@ func (r *channelResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"kind": schema.StringAttribute{
-				Required: true, MarkdownDescription: "`slack` or `webhook`. Changing it replaces the channel.",
-				Validators:    []validator.String{stringvalidator.OneOf("slack", "webhook")},
+				Required: true, MarkdownDescription: "`slack`, `webhook`, `ntfy` or `pushover`. Changing it replaces the channel.",
+				Validators:    []validator.String{stringvalidator.OneOf("slack", "webhook", "ntfy", "pushover")},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"url": schema.StringAttribute{
-				Required: true, Sensitive: true,
+				Optional: true, Sensitive: true,
 				MarkdownDescription: "For `slack`, the incoming-webhook address (`https://hooks.slack.com/services/...`). " +
-					"For `webhook`, a public `https://` address. Downbeat never shows it again, so changes made outside Terraform are not detected. " +
+					"For `webhook`, a public `https://` address. For `ntfy`, the topic address (`https://ntfy.sh/<topic>` or your own server). Not used for `pushover`. " +
+					"Downbeat never shows it again, so changes made outside Terraform are not detected. " +
 					"Changing it replaces the channel (and, for webhooks, its signing secret).",
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(replaceIfKnown,
-					"Changing the address replaces the channel.", "Changing the address replaces the channel.")},
+					"Changing it replaces the channel.", "Changing it replaces the channel.")},
+			},
+			"user_key": schema.StringAttribute{
+				Optional: true, Sensitive: true,
+				MarkdownDescription: "For `pushover` only: the user or group key (30 characters) from your Pushover dashboard. Changing it replaces the channel.",
+				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(replaceIfKnown,
+					"Changing it replaces the channel.", "Changing it replaces the channel.")},
+			},
+			"token": schema.StringAttribute{
+				Optional: true, Sensitive: true,
+				MarkdownDescription: "For `ntfy`: an access token, if the topic needs one. For `pushover`: the API token of your own Pushover application, " +
+					"needed when the Downbeat server has none of its own. Never shown again. Changing it replaces the channel.",
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(replaceIfKnown,
+					"Changing it replaces the channel.", "Changing it replaces the channel.")},
 			},
 			"name": schema.StringAttribute{
 				Optional: true, Computed: true,
@@ -92,6 +111,33 @@ func (r *channelResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 		},
+	}
+}
+
+// ValidateConfig checks which of url, user_key and token the kind takes.
+func (r *channelResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var cfg channelModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
+	if resp.Diagnostics.HasError() || cfg.Kind.IsUnknown() || cfg.Kind.IsNull() {
+		return
+	}
+	kind := cfg.Kind.ValueString()
+	set := func(v types.String) bool { return !v.IsNull() }
+	need := func(attr string, ok bool, msg string) {
+		if !ok {
+			resp.Diagnostics.AddAttributeError(path.Root(attr), "Invalid channel settings", msg)
+		}
+	}
+	switch kind {
+	case "pushover":
+		need("user_key", set(cfg.UserKey), "A pushover channel needs user_key.")
+		need("url", !set(cfg.URL), "A pushover channel takes user_key, not url.")
+	default:
+		need("url", set(cfg.URL), "A "+kind+" channel needs url.")
+		need("user_key", !set(cfg.UserKey), "Only pushover channels take user_key.")
+		if kind != "ntfy" {
+			need("token", !set(cfg.Token), "Only ntfy and pushover channels take a token.")
+		}
 	}
 }
 
@@ -128,9 +174,11 @@ func (r *channelResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 	c, err := r.client.CreateChannel(ctx, client.NewChannel{
-		Kind: plan.Kind.ValueString(),
-		URL:  plan.URL.ValueString(),
-		Name: plan.Name.ValueString(), // empty when unknown: the API picks the default
+		Kind:    plan.Kind.ValueString(),
+		URL:     plan.URL.ValueString(),
+		UserKey: plan.UserKey.ValueString(),
+		Token:   plan.Token.ValueString(),
+		Name:    plan.Name.ValueString(), // empty when unknown: the API picks the default
 	})
 	if err != nil {
 		apiError(&resp.Diagnostics, "create channel", err)
@@ -187,8 +235,8 @@ func (r *channelResource) Update(ctx context.Context, req resource.UpdateRequest
 		apiError(&resp.Diagnostics, "update channel", err)
 		return
 	}
-	// The url only changes in place after an import (see replaceIfKnown);
-	// it is kept from the plan.
+	// url, user_key and token only change in place after an import (see
+	// replaceIfKnown); they are kept from the plan.
 	plan.SigningSecret = state.SigningSecret
 	plan.fromAPI(c)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)

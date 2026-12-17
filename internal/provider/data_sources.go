@@ -158,8 +158,8 @@ func (d *channelDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 			},
 			"name": schema.StringAttribute{Optional: true, Computed: true, MarkdownDescription: "The channel's name. With `kind`, it must match exactly one channel."},
 			"kind": schema.StringAttribute{
-				Optional: true, Computed: true, MarkdownDescription: "`slack`, `telegram` or `webhook`. Narrows a lookup by name.",
-				Validators: []validator.String{stringvalidator.OneOf("slack", "telegram", "webhook")},
+				Optional: true, Computed: true, MarkdownDescription: "`slack`, `telegram`, `ntfy`, `pushover` or `webhook`. Narrows a lookup by name.",
+				Validators: []validator.String{stringvalidator.OneOf("slack", "telegram", "ntfy", "pushover", "webhook")},
 			},
 			"target":     schema.StringAttribute{Computed: true, MarkdownDescription: "Where it goes, shortened so that no secret part shows."},
 			"last_error": schema.StringAttribute{Computed: true, MarkdownDescription: "The last delivery problem; null when the last one worked."},
