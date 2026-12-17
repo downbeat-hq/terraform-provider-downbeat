@@ -32,7 +32,7 @@ resource "downbeat_check" "backup" {
 ### Optional
 
 - `id` (String) The channel's id. Give `id` or `name`.
-- `kind` (String) `slack`, `telegram` or `webhook`. Narrows a lookup by name.
+- `kind` (String) `slack`, `telegram`, `ntfy`, `pushover` or `webhook`. Narrows a lookup by name.
 - `name` (String) The channel's name. With `kind`, it must match exactly one channel.
 
 ### Read-Only

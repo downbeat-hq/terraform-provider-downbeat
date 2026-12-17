@@ -15,3 +15,14 @@ output "webhook_signing_secret" {
   value     = downbeat_channel.webhook.signing_secret
   sensitive = true
 }
+
+resource "downbeat_channel" "ntfy" {
+  kind = "ntfy"
+  url  = "https://ntfy.sh/acme-backups"
+}
+
+resource "downbeat_channel" "pushover" {
+  kind     = "pushover"
+  user_key = var.pushover_user_key
+  token    = var.pushover_app_token # if the Downbeat server has no Pushover app of its own
+}

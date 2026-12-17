@@ -300,3 +300,76 @@ func TestAccMe(t *testing.T) {
 		}},
 	})
 }
+
+func TestAccChannelNtfyAndPushover(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+	topic := acctest.RandStringFromCharSet(12, acctest.CharSetAlphaNum)
+	userKey := acctest.RandStringFromCharSet(30, acctest.CharSetAlphaNum)
+	appToken := acctest.RandStringFromCharSet(30, acctest.CharSetAlphaNum)
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "downbeat_channel" "ntfy" {
+  kind  = "ntfy"
+  url   = "https://ntfy.sh/tf-acc-%[2]s"
+  token = "tk_%[2]s"
+  name  = "%[1]s ntfy"
+}
+
+resource "downbeat_channel" "pushover" {
+  kind     = "pushover"
+  user_key = %[3]q
+  token    = %[4]q
+}
+
+resource "downbeat_check" "c" {
+  name             = %[1]q
+  interval_seconds = 3600
+  channel_ids      = [downbeat_channel.ntfy.id, downbeat_channel.pushover.id]
+}`, name, topic, userKey, appToken),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_channel.ntfy", "target", "ntfy.sh/…"),
+					resource.TestCheckNoResourceAttr("downbeat_channel.ntfy", "signing_secret"),
+					resource.TestCheckResourceAttr("downbeat_channel.pushover", "name", "Pushover"),
+					resource.TestCheckResourceAttr("downbeat_channel.pushover", "target", "user "+userKey[:4]+"…"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "channel_ids.#", "2"),
+				),
+			},
+			{
+				ResourceName:            "downbeat_channel.pushover",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"user_key", "token"},
+			},
+		},
+	})
+}
+
+func TestAccChannelInvalid(t *testing.T) {
+	for _, tc := range []struct{ cfg, err string }{
+		{`kind = "pushover"
+  url = "https://example.com/x"
+  user_key = "abc"`, `takes user_key, not url`},
+		{`kind = "pushover"`, `needs user_key`},
+		{`kind = "webhook"`, `needs url`},
+		{`kind = "slack"
+  url = "https://hooks.slack.com/services/T/B/x"
+  token = "x"`, `Only ntfy and pushover channels take a token`},
+		{`kind = "ntfy"
+  url = "https://ntfy.sh/x"
+  user_key = "x"`, `Only pushover channels take user_key`},
+	} {
+		resource.Test(t, resource.TestCase{
+			PreCheck:                 func() { preCheck(t) },
+			ProtoV6ProviderFactories: protoV6Factories,
+			Steps: []resource.TestStep{{
+				Config:      "resource \"downbeat_channel\" \"x\" {\n  " + tc.cfg + "\n}",
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(tc.err),
+			}},
+		})
+	}
+}

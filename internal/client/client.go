@@ -244,7 +244,7 @@ func (c *Client) DeleteCheck(ctx context.Context, id string) error {
 
 // ---- alert channels ----
 
-// Channel is a Slack, Telegram or webhook channel.
+// Channel is a Slack, Telegram, ntfy, Pushover or webhook channel.
 type Channel struct {
 	ID            int64     `json:"id"`
 	Kind          string    `json:"kind"`
@@ -256,11 +256,14 @@ type Channel struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-// NewChannel is the body that adds a Slack or webhook channel.
+// NewChannel is the body that adds a Slack, webhook, ntfy or Pushover
+// channel.
 type NewChannel struct {
-	Kind string `json:"kind"`
-	URL  string `json:"url"`
-	Name string `json:"name,omitempty"`
+	Kind    string `json:"kind"`
+	URL     string `json:"url,omitempty"`
+	UserKey string `json:"user_key,omitempty"`
+	Token   string `json:"token,omitempty"`
+	Name    string `json:"name,omitempty"`
 }
 
 func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {

@@ -57,7 +57,7 @@ output "backup_ping_url" {
 ### Optional
 
 - `alert_emails` (Set of String) Email addresses that get alerts. Give plain addresses (`ops@example.com`). Leaving it out means none.
-- `channel_ids` (Set of Number) Ids of the Slack, Telegram and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`. Terraform owns the whole list: leaving it out means no channels, so a channel ticked in the interface is removed on the next apply.
+- `channel_ids` (Set of Number) Ids of the Slack, Telegram, ntfy, Pushover and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`. Terraform owns the whole list: leaving it out means no channels, so a channel ticked in the interface is removed on the next apply.
 - `cron` (String) Cron expression: five fields, or a macro such as `@daily`, in `time_zone`. Exactly one of `cron` and `interval_seconds` must be set.
 - `grace_seconds` (Number) How long after the expected time a ping may still arrive before the check goes down. Default 300.
 - `interval_seconds` (Number) Expected seconds between pings, for jobs that run at a fixed interval.
