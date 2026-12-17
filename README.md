@@ -36,9 +36,10 @@ service accounts and keys.
 | Resources | Data sources |
 | --- | --- |
 | `downbeat_check` | `downbeat_check` (by id or name) |
-| `downbeat_channel` (Slack, webhook) | `downbeat_channel` (incl. Telegram) |
+| `downbeat_channel` (Slack, webhook, ntfy, Pushover) | `downbeat_channel` (incl. Telegram) |
 | `downbeat_service_account` | `downbeat_me` |
 | `downbeat_api_key` | |
+| `downbeat_maintenance_window` | |
 
 Full reference: [docs/](docs/index.md), also shown on the registry.
 

@@ -38,7 +38,7 @@ func (p *downbeatProvider) Metadata(_ context.Context, _ provider.MetadataReques
 
 func (p *downbeatProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manage [Downbeat](https://downbeat.sh) checks, alert channels and service accounts as code. " +
+		MarkdownDescription: "Manage [Downbeat](https://downbeat.sh) checks, alert channels, maintenance windows and service accounts as code. " +
 			"Authenticate with an API key of a service account (Settings → Service accounts). " +
 			"Managing checks and channels needs an `editor` key; service accounts and API keys need `admin`.",
 		Attributes: map[string]schema.Attribute{
@@ -91,6 +91,7 @@ func (p *downbeatProvider) Resources(context.Context) []func() resource.Resource
 		newChannelResource,
 		newServiceAccountResource,
 		newAPIKeyResource,
+		newWindowResource,
 	}
 }
 
