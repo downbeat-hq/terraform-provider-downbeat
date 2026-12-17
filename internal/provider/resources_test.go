@@ -1,0 +1,302 @@
+package provider
+
+import (
+	"fmt"
+	"regexp"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+)
+
+func TestAccCheck(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "downbeat_check" "c" {
+  name             = %[1]q
+  interval_seconds = 3600
+}`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet("downbeat_check.c", "id"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "status", "new"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "time_zone", "UTC"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "grace_seconds", "300"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "max_runtime_seconds", "0"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "false"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "alert_emails.#", "0"),
+					resource.TestMatchResourceAttr("downbeat_check.c", "ping_url", regexp.MustCompile(`/ping/\S+$`)),
+				),
+			},
+			{
+				// Interval to cron, with everything else set too.
+				Config: fmt.Sprintf(`
+resource "downbeat_channel" "w" {
+  kind = "webhook"
+  url  = "https://example.com/tf-acc/%[1]s"
+  name = %[1]q
+}
+
+resource "downbeat_check" "c" {
+  name                = "%[1]s renamed"
+  cron                = "0 3 * * *"
+  time_zone           = "Asia/Tbilisi"
+  grace_seconds       = 900
+  max_runtime_seconds = 1800
+  alert_emails        = ["ops@example.com", "dev@example.com"]
+  channel_ids         = [downbeat_channel.w.id]
+  paused              = true
+}`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_check.c", "name", name+" renamed"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "cron", "0 3 * * *"),
+					resource.TestCheckNoResourceAttr("downbeat_check.c", "interval_seconds"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "time_zone", "Asia/Tbilisi"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "grace_seconds", "900"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "max_runtime_seconds", "1800"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "alert_emails.#", "2"),
+					resource.TestCheckTypeSetElemAttr("downbeat_check.c", "alert_emails.*", "ops@example.com"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "channel_ids.#", "1"),
+					resource.TestCheckTypeSetElemAttrPair("downbeat_check.c", "channel_ids.*", "downbeat_channel.w", "id"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "true"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "status", "paused"),
+				),
+			},
+			{
+				ResourceName:      "downbeat_check.c",
+				ImportState:       true,
+				ImportStateVerify: true,
+				// status can move on between the apply and the import.
+				ImportStateVerifyIgnore: []string{"status"},
+			},
+			{
+				// Back to an interval, resumed, alerts removed.
+				Config: fmt.Sprintf(`
+resource "downbeat_check" "c" {
+  name             = %[1]q
+  interval_seconds = 600
+}
+
+data "downbeat_check" "by_name" {
+  name = downbeat_check.c.name
+}
+
+data "downbeat_check" "by_id" {
+  id = downbeat_check.c.id
+}`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_check.c", "interval_seconds", "600"),
+					resource.TestCheckNoResourceAttr("downbeat_check.c", "cron"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "false"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "alert_emails.#", "0"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "channel_ids.#", "0"),
+					resource.TestCheckResourceAttrPair("data.downbeat_check.by_name", "id", "downbeat_check.c", "id"),
+					resource.TestCheckResourceAttrPair("data.downbeat_check.by_id", "ping_url", "downbeat_check.c", "ping_url"),
+					resource.TestCheckResourceAttr("data.downbeat_check.by_id", "interval_seconds", "600"),
+					resource.TestCheckNoResourceAttr("data.downbeat_check.by_id", "kubernetes"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccCheckInvalid(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "downbeat_check" "c" {
+  name             = "tf-acc both"
+  cron             = "@daily"
+  interval_seconds = 60
+}`,
+				ExpectError: regexp.MustCompile(`(?s)cron.*interval_seconds`),
+			},
+			{
+				Config: `
+resource "downbeat_check" "c" {
+  name = "tf-acc bad cron"
+  cron = "not a cron"
+}`,
+				ExpectError: regexp.MustCompile(`422`),
+			},
+		},
+	})
+}
+
+func TestAccChannel(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+	cfg := func(n, url string) string {
+		return fmt.Sprintf(`
+resource "downbeat_channel" "w" {
+  kind = "webhook"
+  url  = %q
+  name = %q
+}
+
+data "downbeat_channel" "by_name" {
+  name = downbeat_channel.w.name
+  kind = "webhook"
+}`, url, n)
+	}
+	var firstID string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(name, "https://example.com/tf-acc/"+name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr("downbeat_channel.w", "signing_secret", regexp.MustCompile(`^whsec_`)),
+					resource.TestCheckResourceAttr("downbeat_channel.w", "target", "example.com/…"),
+					resource.TestCheckResourceAttrPair("data.downbeat_channel.by_name", "id", "downbeat_channel.w", "id"),
+					resource.TestCheckResourceAttr("data.downbeat_channel.by_name", "checks", "0"),
+					func(s *terraform.State) error {
+						firstID = s.RootModule().Resources["downbeat_channel.w"].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				// A rename changes it in place.
+				Config: cfg(name+"-2", "https://example.com/tf-acc/"+name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_channel.w", "name", name+"-2"),
+					func(s *terraform.State) error {
+						if id := s.RootModule().Resources["downbeat_channel.w"].Primary.ID; id != firstID {
+							return fmt.Errorf("rename replaced the channel: %s -> %s", firstID, id)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				ResourceName:            "downbeat_channel.w",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"url", "signing_secret"},
+			},
+			{
+				// A new address makes a new channel.
+				Config: cfg(name+"-2", "https://example.com/tf-acc/"+name+"/v2"),
+				Check: func(s *terraform.State) error {
+					if id := s.RootModule().Resources["downbeat_channel.w"].Primary.ID; id == firstID {
+						return fmt.Errorf("a new url kept channel %s", id)
+					}
+					return nil
+				},
+			},
+			{
+				// Default name.
+				Config: fmt.Sprintf(`
+resource "downbeat_channel" "s" {
+  kind = "slack"
+  url  = "https://hooks.slack.com/services/T000/B000/%s"
+}`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_channel.s", "name", "Slack"),
+					resource.TestCheckNoResourceAttr("downbeat_channel.s", "signing_secret"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccServiceAccountAndKey(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+	cfg := func(saRole, keyName string) string {
+		return fmt.Sprintf(`
+resource "downbeat_service_account" "sa" {
+  name = %[1]q
+  role = %[2]q
+}
+
+resource "downbeat_api_key" "k" {
+  service_account_id = downbeat_service_account.sa.id
+  name               = %[3]q
+}`, name, saRole, keyName)
+	}
+	var firstKey string
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg("editor", "ci"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr("downbeat_service_account.sa", "id", regexp.MustCompile(`^sa_`)),
+					resource.TestMatchResourceAttr("downbeat_api_key.k", "id", regexp.MustCompile(`^key_`)),
+					resource.TestMatchResourceAttr("downbeat_api_key.k", "secret", regexp.MustCompile(`^dbk_`)),
+					resource.TestCheckResourceAttr("downbeat_api_key.k", "role", "editor"),
+					func(s *terraform.State) error {
+						firstKey = s.RootModule().Resources["downbeat_api_key.k"].Primary.ID
+						return nil
+					},
+				),
+			},
+			{
+				ResourceName:      "downbeat_service_account.sa",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				ResourceName: "downbeat_api_key.k",
+				ImportState:  true,
+				ImportStateIdFunc: func(s *terraform.State) (string, error) {
+					r := s.RootModule().Resources["downbeat_api_key.k"].Primary
+					return r.Attributes["service_account_id"] + "/" + r.ID, nil
+				},
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"secret"},
+			},
+			{
+				// Lowering the role changes the service account in place;
+				// a new key name replaces the key.
+				Config: cfg("viewer", "ci-2"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_service_account.sa", "role", "viewer"),
+					resource.TestCheckResourceAttr("downbeat_api_key.k", "name", "ci-2"),
+					resource.TestCheckResourceAttr("downbeat_api_key.k", "role", "viewer"),
+					func(s *terraform.State) error {
+						if id := s.RootModule().Resources["downbeat_api_key.k"].Primary.ID; id == firstKey {
+							return fmt.Errorf("renaming kept key %s", id)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// A key higher than its service account is refused.
+				Config: cfg("viewer", "ci-2") + `
+resource "downbeat_api_key" "too_high" {
+  service_account_id = downbeat_service_account.sa.id
+  name               = "too high"
+  role               = "admin"
+}`,
+				ExpectError: regexp.MustCompile(`422`),
+			},
+		},
+	})
+}
+
+func TestAccMe(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{{
+			Config: `data "downbeat_me" "me" {}`,
+			Check: resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr("data.downbeat_me.me", "kind", "service_account"),
+				resource.TestCheckResourceAttr("data.downbeat_me.me", "role", "admin"),
+				resource.TestMatchResourceAttr("data.downbeat_me.me", "key_id", regexp.MustCompile(`^key_`)),
+			),
+		}},
+	})
+}

@@ -1,0 +1,82 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/downbeat-hq/terraform-provider-downbeat/internal/client"
+)
+
+// configuredClient takes the client from provider data in Configure.
+func configuredClient(data any, diags *diag.Diagnostics) *client.Client {
+	if data == nil {
+		return nil // provider not configured yet (validation)
+	}
+	c, ok := data.(*client.Client)
+	if !ok {
+		diags.AddError("Unexpected provider data", fmt.Sprintf("expected *client.Client, got %T", data))
+		return nil
+	}
+	return c
+}
+
+// resourceClient and dataSourceClient adapt configuredClient.
+func resourceClient(req resource.ConfigureRequest, resp *resource.ConfigureResponse) *client.Client {
+	return configuredClient(req.ProviderData, &resp.Diagnostics)
+}
+
+func dataSourceClient(req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) *client.Client {
+	return configuredClient(req.ProviderData, &resp.Diagnostics)
+}
+
+func timeString(t time.Time) types.String {
+	if t.IsZero() {
+		return types.StringNull()
+	}
+	return types.StringValue(t.UTC().Format(time.RFC3339))
+}
+
+func timePtrString(t *time.Time) types.String {
+	if t == nil {
+		return types.StringNull()
+	}
+	return timeString(*t)
+}
+
+func stringSet(ctx context.Context, in []string, diags *diag.Diagnostics) types.Set {
+	if in == nil {
+		in = []string{}
+	}
+	s, d := types.SetValueFrom(ctx, types.StringType, in)
+	diags.Append(d...)
+	return s
+}
+
+func int64Set(ctx context.Context, in []int64, diags *diag.Diagnostics) types.Set {
+	if in == nil {
+		in = []int64{}
+	}
+	s, d := types.SetValueFrom(ctx, types.Int64Type, in)
+	diags.Append(d...)
+	return s
+}
+
+func emptySet(t attr.Type) types.Set {
+	return types.SetValueMust(t, []attr.Value{})
+}
+
+func apiError(diags *diag.Diagnostics, what string, err error) {
+	diags.AddError("Downbeat: could not "+what, err.Error())
+}
+
+type (
+	attrType  = attr.Type
+	attrValue = attr.Value
+)
