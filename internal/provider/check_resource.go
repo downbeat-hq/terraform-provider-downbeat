@@ -99,7 +99,7 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"channel_ids": schema.SetAttribute{
 				ElementType: types.Int64Type, Optional: true, Computed: true,
-				Default:             setdefault.StaticValue(emptySet(types.Int64Type)),
+				Default: setdefault.StaticValue(emptySet(types.Int64Type)),
 				MarkdownDescription: "Ids of the Slack, Telegram and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`. " +
 					"Terraform owns the whole list: leaving it out means no channels, so a channel ticked in the interface is removed on the next apply.",
 			},
