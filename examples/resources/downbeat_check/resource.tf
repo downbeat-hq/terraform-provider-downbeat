@@ -27,3 +27,17 @@ output "backup_ping_url" {
   value     = downbeat_check.backup.ping_url
   sensitive = true
 }
+
+# A long ETL job: alert if it goes 10 minutes without a ping while running,
+# and count a success as a failure when it loaded too few rows or ran too
+# long. The job reports values with its success ping:
+#   curl -fsS "$PING_URL?metric=rows:$ROWS"
+resource "downbeat_check" "etl" {
+  name              = "warehouse ETL"
+  cron              = "0 1 * * *"
+  heartbeat_seconds = 600
+  assertions = [
+    { metric = "rows", op = ">", value = 0 },
+    { metric = "duration", op = "<", value = 7200 },
+  ]
+}

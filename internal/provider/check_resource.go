@@ -2,6 +2,11 @@ package provider
 
 import (
 	"context"
+	"regexp"
+
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -38,6 +43,8 @@ type checkModel struct {
 	TimeZone          types.String `tfsdk:"time_zone"`
 	GraceSeconds      types.Int64  `tfsdk:"grace_seconds"`
 	MaxRuntimeSeconds types.Int64  `tfsdk:"max_runtime_seconds"`
+	HeartbeatSeconds  types.Int64  `tfsdk:"heartbeat_seconds"`
+	Assertions        types.List   `tfsdk:"assertions"`
 	AlertEmails       types.Set    `tfsdk:"alert_emails"`
 	ChannelIDs        types.Set    `tfsdk:"channel_ids"`
 	Paused            types.Bool   `tfsdk:"paused"`
@@ -92,6 +99,33 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				MarkdownDescription: "Longest a run may take after its start ping before the check goes down. 0 (the default) for no limit.",
 				Validators:          []validator.Int64{int64validator.AtLeast(0)},
 			},
+			"heartbeat_seconds": schema.Int64Attribute{
+				Optional: true, Computed: true, Default: int64default.StaticInt64(0),
+				MarkdownDescription: "For long jobs and AI agents: the longest a run may go without a ping (log pings count) before the check goes down as stalled, 30 to 86400. 0 (the default) for off.",
+				Validators:          []validator.Int64{int64validator.Any(int64validator.OneOf(0), int64validator.Between(30, 86400))},
+			},
+			"assertions": schema.ListNestedAttribute{
+				Optional: true, Computed: true,
+				Default:             listdefault.StaticValue(types.ListValueMust(types.ObjectType{AttrTypes: assertionAttrTypes}, []attr.Value{})),
+				MarkdownDescription: "Rules on values the job reports with its success pings (`metric=rows:1200`), at most 10. A success that breaks one counts as a failure.",
+				Validators:          []validator.List{listvalidator.SizeAtMost(10)},
+				NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
+					"metric": schema.StringAttribute{
+						Required: true,
+						MarkdownDescription: "The value's name as the job reports it (lower-case letter, then lower-case letters, digits or `_`, at most 40), " +
+							"or `duration`: the run time in seconds from the start ping.",
+						Validators: []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`),
+							"must be a lower-case letter, then lower-case letters, digits or _ (at most 40 characters)")},
+					},
+					"op": schema.StringAttribute{
+						Required: true, MarkdownDescription: "How the reported value must compare with `value`: `<`, `<=`, `>`, `>=`, `==` or `!=`.",
+						Validators: []validator.String{stringvalidator.OneOf("<", "<=", ">", ">=", "==", "!=")},
+					},
+					"value": schema.Float64Attribute{
+						Required: true, MarkdownDescription: "The number to compare with; seconds for `duration`.",
+					},
+				}},
+			},
 			"alert_emails": schema.SetAttribute{
 				ElementType: types.StringType, Optional: true, Computed: true,
 				Default:             setdefault.StaticValue(emptySet(types.StringType)),
@@ -143,12 +177,49 @@ func (m *checkModel) fromAPI(ctx context.Context, c client.Check, diags *diag.Di
 	m.TimeZone = types.StringValue(c.TimeZone)
 	m.GraceSeconds = types.Int64Value(c.GraceSeconds)
 	m.MaxRuntimeSeconds = types.Int64Value(c.MaxRuntimeSeconds)
+	m.HeartbeatSeconds = types.Int64Value(c.HeartbeatSeconds)
+	m.Assertions = assertionList(c.Assertions, diags)
 	m.AlertEmails = stringSet(ctx, c.AlertEmails, diags)
 	m.ChannelIDs = int64Set(ctx, c.ChannelIDs, diags)
 	m.Paused = types.BoolValue(c.Status == "paused")
 	m.Status = types.StringValue(c.Status)
 	m.PingURL = types.StringValue(c.PingURL)
 	m.CreatedAt = timeString(c.CreatedAt)
+}
+
+var assertionAttrTypes = map[string]attr.Type{"metric": types.StringType, "op": types.StringType, "value": types.Float64Type}
+
+type assertionModel struct {
+	Metric types.String  `tfsdk:"metric"`
+	Op     types.String  `tfsdk:"op"`
+	Value  types.Float64 `tfsdk:"value"`
+}
+
+func assertionList(as []client.Assertion, diags *diag.Diagnostics) types.List {
+	elems := make([]attr.Value, len(as))
+	for i, a := range as {
+		obj, d := types.ObjectValue(assertionAttrTypes, map[string]attr.Value{
+			"metric": types.StringValue(a.Metric), "op": types.StringValue(a.Op), "value": types.Float64Value(a.Value),
+		})
+		diags.Append(d...)
+		elems[i] = obj
+	}
+	l, d := types.ListValue(types.ObjectType{AttrTypes: assertionAttrTypes}, elems)
+	diags.Append(d...)
+	return l
+}
+
+func (m checkModel) assertions(ctx context.Context, diags *diag.Diagnostics) []client.Assertion {
+	out := []client.Assertion{}
+	if m.Assertions.IsNull() || m.Assertions.IsUnknown() {
+		return out
+	}
+	var as []assertionModel
+	diags.Append(m.Assertions.ElementsAs(ctx, &as, false)...)
+	for _, a := range as {
+		out = append(out, client.Assertion{Metric: a.Metric.ValueString(), Op: a.Op.ValueString(), Value: a.Value.ValueFloat64()})
+	}
+	return out
 }
 
 func (m checkModel) lists(ctx context.Context, diags *diag.Diagnostics) (emails []string, channels []int64) {
@@ -180,6 +251,8 @@ func (r *checkResource) Create(ctx context.Context, req resource.CreateRequest, 
 		TimeZone:          plan.TimeZone.ValueString(),
 		GraceSeconds:      &grace,
 		MaxRuntimeSeconds: plan.MaxRuntimeSeconds.ValueInt64(),
+		HeartbeatSeconds:  plan.HeartbeatSeconds.ValueInt64(),
+		Assertions:        plan.assertions(ctx, &resp.Diagnostics),
 		AlertEmails:       emails,
 		ChannelIDs:        channels,
 	}
@@ -252,6 +325,13 @@ func (r *checkResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 	if !plan.MaxRuntimeSeconds.Equal(state.MaxRuntimeSeconds) {
 		patch.MaxRuntimeSeconds, changed = plan.MaxRuntimeSeconds.ValueInt64Pointer(), true
+	}
+	if !plan.HeartbeatSeconds.Equal(state.HeartbeatSeconds) {
+		patch.HeartbeatSeconds, changed = plan.HeartbeatSeconds.ValueInt64Pointer(), true
+	}
+	if !plan.Assertions.Equal(state.Assertions) {
+		as := plan.assertions(ctx, &resp.Diagnostics)
+		patch.Assertions, changed = &as, true
 	}
 	emails, channels := plan.lists(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {

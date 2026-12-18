@@ -51,6 +51,11 @@ resource "downbeat_check" "c" {
   alert_emails        = ["ops@example.com", "dev@example.com"]
   channel_ids         = [downbeat_channel.w.id]
   paused              = true
+  heartbeat_seconds   = 300
+  assertions = [
+    { metric = "rows", op = ">", value = 0 },
+    { metric = "duration", op = "<=", value = 5400.5 },
+  ]
 }`, name),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("downbeat_check.c", "name", name+" renamed"),
@@ -65,6 +70,11 @@ resource "downbeat_check" "c" {
 					resource.TestCheckTypeSetElemAttrPair("downbeat_check.c", "channel_ids.*", "downbeat_channel.w", "id"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "true"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "status", "paused"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "heartbeat_seconds", "300"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "assertions.#", "2"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "assertions.0.metric", "rows"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "assertions.0.op", ">"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "assertions.1.value", "5400.5"),
 				),
 			},
 			{
@@ -95,6 +105,8 @@ data "downbeat_check" "by_id" {
 					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "false"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "alert_emails.#", "0"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "channel_ids.#", "0"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "heartbeat_seconds", "0"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "assertions.#", "0"),
 					resource.TestCheckResourceAttrPair("data.downbeat_check.by_name", "id", "downbeat_check.c", "id"),
 					resource.TestCheckResourceAttrPair("data.downbeat_check.by_id", "ping_url", "downbeat_check.c", "ping_url"),
 					resource.TestCheckResourceAttr("data.downbeat_check.by_id", "interval_seconds", "600"),
@@ -126,6 +138,24 @@ resource "downbeat_check" "c" {
   cron = "not a cron"
 }`,
 				ExpectError: regexp.MustCompile(`422`),
+			},
+			{
+				Config: `
+resource "downbeat_check" "c" {
+  name              = "tf-acc bad heartbeat"
+  interval_seconds  = 60
+  heartbeat_seconds = 10
+}`,
+				ExpectError: regexp.MustCompile(`heartbeat_seconds`),
+			},
+			{
+				Config: `
+resource "downbeat_check" "c" {
+  name             = "tf-acc bad assertion"
+  interval_seconds = 60
+  assertions       = [{ metric = "Rows", op = "=>", value = 1 }]
+}`,
+				ExpectError: regexp.MustCompile(`(?s)(lower-case.*must be one of|must be one of.*lower-case)`),
 			},
 		},
 	})

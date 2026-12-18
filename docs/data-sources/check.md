@@ -34,10 +34,12 @@ output "invoice_check_status" {
 ### Read-Only
 
 - `alert_emails` (Set of String) Addresses that get alerts.
+- `assertions` (Attributes List) Rules on values the job reports with its success pings. (see [below for nested schema](#nestedatt--assertions))
 - `channel_ids` (Set of Number) Channels that get alerts.
 - `created_at` (String) When the check was made (RFC 3339).
 - `cron` (String) Cron expression, for cron checks.
 - `grace_seconds` (Number) Grace period in seconds.
+- `heartbeat_seconds` (Number) Longest a run may go without a ping; 0 for off.
 - `interval_seconds` (Number) Expected seconds between pings, for interval checks.
 - `kubernetes` (Attributes) For a check the Kubernetes agent made: the CronJob it watches. Null otherwise. (see [below for nested schema](#nestedatt--kubernetes))
 - `last_ping_at` (String) When the last ping arrived (RFC 3339); null before the first.
@@ -47,6 +49,16 @@ output "invoice_check_status" {
 - `ping_url` (String, Sensitive) Where the job pings.
 - `status` (String) `new`, `up`, `running`, `down` or `paused`.
 - `time_zone` (String) IANA time zone of the cron expression.
+
+<a id="nestedatt--assertions"></a>
+### Nested Schema for `assertions`
+
+Read-Only:
+
+- `metric` (String) The value's name, or `duration`.
+- `op` (String) `<`, `<=`, `>`, `>=`, `==` or `!=`.
+- `value` (Number) The number to compare with.
+
 
 <a id="nestedatt--kubernetes"></a>
 ### Nested Schema for `kubernetes`
