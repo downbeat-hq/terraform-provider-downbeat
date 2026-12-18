@@ -158,6 +158,13 @@ type Kubernetes struct {
 	Name      string `json:"name"`
 }
 
+// Assertion is a rule on a value the job reports with its success pings.
+type Assertion struct {
+	Metric string  `json:"metric"`
+	Op     string  `json:"op"`
+	Value  float64 `json:"value"`
+}
+
 // Check is a check as the API returns it.
 type Check struct {
 	ID                string      `json:"id"`
@@ -169,6 +176,8 @@ type Check struct {
 	TimeZone          string      `json:"time_zone"`
 	GraceSeconds      int64       `json:"grace_seconds"`
 	MaxRuntimeSeconds int64       `json:"max_runtime_seconds,omitempty"`
+	HeartbeatSeconds  int64       `json:"heartbeat_seconds,omitempty"`
+	Assertions        []Assertion `json:"assertions"`
 	AlertEmails       []string    `json:"alert_emails"`
 	ChannelIDs        []int64     `json:"channel_ids"`
 	LastPingAt        *time.Time  `json:"last_ping_at"`
@@ -179,26 +188,30 @@ type Check struct {
 
 // NewCheck is the body that creates a check.
 type NewCheck struct {
-	Name              string   `json:"name"`
-	Cron              string   `json:"cron,omitempty"`
-	IntervalSeconds   int64    `json:"interval_seconds,omitempty"`
-	TimeZone          string   `json:"time_zone,omitempty"`
-	GraceSeconds      *int64   `json:"grace_seconds,omitempty"`
-	MaxRuntimeSeconds int64    `json:"max_runtime_seconds,omitempty"`
-	AlertEmails       []string `json:"alert_emails"`
-	ChannelIDs        []int64  `json:"channel_ids"`
+	Name              string      `json:"name"`
+	Cron              string      `json:"cron,omitempty"`
+	IntervalSeconds   int64       `json:"interval_seconds,omitempty"`
+	TimeZone          string      `json:"time_zone,omitempty"`
+	GraceSeconds      *int64      `json:"grace_seconds,omitempty"`
+	MaxRuntimeSeconds int64       `json:"max_runtime_seconds,omitempty"`
+	HeartbeatSeconds  int64       `json:"heartbeat_seconds,omitempty"`
+	Assertions        []Assertion `json:"assertions"`
+	AlertEmails       []string    `json:"alert_emails"`
+	ChannelIDs        []int64     `json:"channel_ids"`
 }
 
 // CheckPatch changes the fields that are set.
 type CheckPatch struct {
-	Name              *string   `json:"name,omitempty"`
-	Cron              *string   `json:"cron,omitempty"`
-	IntervalSeconds   *int64    `json:"interval_seconds,omitempty"`
-	TimeZone          *string   `json:"time_zone,omitempty"`
-	GraceSeconds      *int64    `json:"grace_seconds,omitempty"`
-	MaxRuntimeSeconds *int64    `json:"max_runtime_seconds,omitempty"`
-	AlertEmails       *[]string `json:"alert_emails,omitempty"`
-	ChannelIDs        *[]int64  `json:"channel_ids,omitempty"`
+	Name              *string      `json:"name,omitempty"`
+	Cron              *string      `json:"cron,omitempty"`
+	IntervalSeconds   *int64       `json:"interval_seconds,omitempty"`
+	TimeZone          *string      `json:"time_zone,omitempty"`
+	GraceSeconds      *int64       `json:"grace_seconds,omitempty"`
+	MaxRuntimeSeconds *int64       `json:"max_runtime_seconds,omitempty"`
+	HeartbeatSeconds  *int64       `json:"heartbeat_seconds,omitempty"`
+	Assertions        *[]Assertion `json:"assertions,omitempty"`
+	AlertEmails       *[]string    `json:"alert_emails,omitempty"`
+	ChannelIDs        *[]int64     `json:"channel_ids,omitempty"`
 }
 
 func (c *Client) ListChecks(ctx context.Context) ([]Check, error) {
