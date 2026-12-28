@@ -24,6 +24,7 @@ type checkDataSource struct{ client *client.Client }
 type checkDataModel struct {
 	checkModel
 	LastPingAt   types.String `tfsdk:"last_ping_at"`
+	RunStartedAt types.String `tfsdk:"run_started_at"`
 	NextDeadline types.String `tfsdk:"next_deadline"`
 	Kubernetes   types.Object `tfsdk:"kubernetes"`
 }
@@ -63,14 +64,17 @@ func (d *checkDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 					"value":  schema.Float64Attribute{Computed: true, MarkdownDescription: "The number to compare with."},
 				}},
 			},
-			"alert_emails":  schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "Addresses that get alerts."},
-			"channel_ids":   schema.SetAttribute{ElementType: types.Int64Type, Computed: true, MarkdownDescription: "Channels that get alerts."},
-			"paused":        schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether the check is paused."},
-			"status":        computed("`new`, `up`, `running`, `down` or `paused`."),
-			"ping_url":      schema.StringAttribute{Computed: true, Sensitive: true, MarkdownDescription: "Where the job pings."},
-			"created_at":    computed("When the check was made (RFC 3339)."),
-			"last_ping_at":  computed("When the last ping arrived (RFC 3339); null before the first."),
-			"next_deadline": computed("When the check goes down without a ping (RFC 3339); null for new and paused checks."),
+			"alert_emails": schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "Addresses that get alerts."},
+			"channel_ids":  schema.SetAttribute{ElementType: types.Int64Type, Computed: true, MarkdownDescription: "Channels that get alerts."},
+			"paused":       schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether the check is paused."},
+			"status":       computed("`new`, `up`, `running`, `down` or `paused`. New values can be added."),
+			"ping_url":     schema.StringAttribute{Computed: true, Sensitive: true, MarkdownDescription: "Where the job pings."},
+			"created_at":   computed("When the check was made (RFC 3339)."),
+			"last_ping_at": computed("When the last ping from the job arrived (RFC 3339); null until it first reports a run."),
+			"run_started_at": computed("When the run in progress started (RFC 3339); null when none is. " +
+				"With status `down`, the job is running again and the check comes back up if that run succeeds."),
+			"next_deadline": computed("When the check goes down and alerts if no ping arrives before then (RFC 3339): the next expected run plus the grace period, " +
+				"or, during a run, when the run must be over or ping again. A new check has one from the start. Null while the check is paused, or down with no run in progress."),
 			"kubernetes": schema.SingleNestedAttribute{
 				Computed:            true,
 				MarkdownDescription: "For a check the Kubernetes agent made: the CronJob it watches. Null otherwise.",
@@ -123,6 +127,7 @@ func (d *checkDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 	}
 	cfg.fromAPI(ctx, c, &resp.Diagnostics)
 	cfg.LastPingAt = timePtrString(c.LastPingAt)
+	cfg.RunStartedAt = timePtrString(c.RunStartedAt)
 	cfg.NextDeadline = timePtrString(c.NextDeadline)
 	cfg.Kubernetes = types.ObjectNull(kubernetesAttrTypes)
 	if k := c.Kubernetes; k != nil {

@@ -61,6 +61,8 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A check watches one scheduled job. It expects pings on a cron schedule or at an interval, " +
 			"and goes down (and alerts) when a ping is late, missing or reports failure. Needs an `editor` key.\n\n" +
+			"A check is watched as soon as it is made: if no run is reported by the first expected time plus the grace period, it goes down and alerts. " +
+			"Create it when the job is ready to run, or set `paused` until then.\n\n" +
 			"Checks that the Kubernetes agent makes follow their CronJobs; manage those with the agent's annotations, not here.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -139,12 +141,14 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"paused": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
-				MarkdownDescription: "A paused check expects no pings and sends no alerts. Pings are still stored.",
+				MarkdownDescription: "A paused check expects no pings and sends no alerts. Pings are still stored. " +
+					"Pausing a check that is down ends the outage, without an alert. Setting it back to `false` resumes the check; " +
+					"Downbeat refuses that while the check's Kubernetes CronJob is suspended or the plan has no room for the check.",
 			},
 			"status": schema.StringAttribute{
 				Computed: true,
-				MarkdownDescription: "`new` (no ping yet), `up`, `running`, `down` or `paused`, " +
-					"as of the last refresh.",
+				MarkdownDescription: "As of the last refresh: `new` (waiting for a run that is not overdue: none was reported yet, or the check was resumed after its last run failed or was missed), " +
+					"`up`, `running`, `down` (until a run succeeds) or `paused`. New values can be added.",
 			},
 			"ping_url": schema.StringAttribute{
 				Computed: true, Sensitive: true,

@@ -3,13 +3,13 @@
 page_title: "downbeat_maintenance_window Resource - downbeat"
 subcategory: ""
 description: |-
-  A maintenance window: while it is active, the checks it covers send no alerts. Needs an editor key.
+  A maintenance window: while it is active, the checks it covers send no alerts. A check that went down in the window and is still down when no window covers it any more alerts once then. Needs an editor key.
   A window that has ended cannot change: if its settings change after it ended (for example it was ended early in the interface), Terraform replaces it with a new window. Remove past windows from the configuration; destroying one deletes it from the history. Destroying an active window ends it first, so alerts start again.
 ---
 
 # downbeat_maintenance_window (Resource)
 
-A maintenance window: while it is active, the checks it covers send no alerts. Needs an `editor` key.
+A maintenance window: while it is active, the checks it covers send no alerts. A check that went down in the window and is still down when no window covers it any more alerts once then. Needs an `editor` key.
 
 A window that has ended cannot change: if its settings change after it ended (for example it was ended early in the interface), Terraform replaces it with a new window. Remove past windows from the configuration; destroying one deletes it from the history. Destroying an active window ends it first, so alerts start again.
 
