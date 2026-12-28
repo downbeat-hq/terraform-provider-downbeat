@@ -21,6 +21,10 @@ func TestAccCheck(t *testing.T) {
 resource "downbeat_check" "c" {
   name             = %[1]q
   interval_seconds = 3600
+}
+
+data "downbeat_check" "new" {
+  id = downbeat_check.c.id
 }`, name),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet("downbeat_check.c", "id"),
@@ -31,6 +35,10 @@ resource "downbeat_check" "c" {
 					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "false"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "alert_emails.#", "0"),
 					resource.TestMatchResourceAttr("downbeat_check.c", "ping_url", regexp.MustCompile(`/ping/\S+$`)),
+					// Watched from the start, before any run.
+					resource.TestCheckResourceAttrSet("data.downbeat_check.new", "next_deadline"),
+					resource.TestCheckNoResourceAttr("data.downbeat_check.new", "last_ping_at"),
+					resource.TestCheckNoResourceAttr("data.downbeat_check.new", "run_started_at"),
 				),
 			},
 			{
@@ -103,6 +111,9 @@ data "downbeat_check" "by_id" {
 					resource.TestCheckResourceAttr("downbeat_check.c", "interval_seconds", "600"),
 					resource.TestCheckNoResourceAttr("downbeat_check.c", "cron"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "paused", "false"),
+					// It never reported a run, so resuming leaves it new.
+					resource.TestCheckResourceAttr("downbeat_check.c", "status", "new"),
+					resource.TestCheckResourceAttrSet("data.downbeat_check.by_id", "next_deadline"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "alert_emails.#", "0"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "channel_ids.#", "0"),
 					resource.TestCheckResourceAttr("downbeat_check.c", "heartbeat_seconds", "0"),

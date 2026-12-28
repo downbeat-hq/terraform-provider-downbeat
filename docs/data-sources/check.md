@@ -42,12 +42,13 @@ output "invoice_check_status" {
 - `heartbeat_seconds` (Number) Longest a run may go without a ping; 0 for off.
 - `interval_seconds` (Number) Expected seconds between pings, for interval checks.
 - `kubernetes` (Attributes) For a check the Kubernetes agent made: the CronJob it watches. Null otherwise. (see [below for nested schema](#nestedatt--kubernetes))
-- `last_ping_at` (String) When the last ping arrived (RFC 3339); null before the first.
+- `last_ping_at` (String) When the last ping from the job arrived (RFC 3339); null until it first reports a run.
 - `max_runtime_seconds` (Number) Longest a run may take; 0 for no limit.
-- `next_deadline` (String) When the check goes down without a ping (RFC 3339); null for new and paused checks.
+- `next_deadline` (String) When the check goes down and alerts if no ping arrives before then (RFC 3339): the next expected run plus the grace period, or, during a run, when the run must be over or ping again. A new check has one from the start. Null while the check is paused, or down with no run in progress.
 - `paused` (Boolean) Whether the check is paused.
 - `ping_url` (String, Sensitive) Where the job pings.
-- `status` (String) `new`, `up`, `running`, `down` or `paused`.
+- `run_started_at` (String) When the run in progress started (RFC 3339); null when none is. With status `down`, the job is running again and the check comes back up if that run succeeds.
+- `status` (String) `new`, `up`, `running`, `down` or `paused`. New values can be added.
 - `time_zone` (String) IANA time zone of the cron expression.
 
 <a id="nestedatt--assertions"></a>

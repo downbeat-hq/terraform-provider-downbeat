@@ -4,12 +4,15 @@ page_title: "downbeat_check Resource - downbeat"
 subcategory: ""
 description: |-
   A check watches one scheduled job. It expects pings on a cron schedule or at an interval, and goes down (and alerts) when a ping is late, missing or reports failure. Needs an editor key.
+  A check is watched as soon as it is made: if no run is reported by the first expected time plus the grace period, it goes down and alerts. Create it when the job is ready to run, or set paused until then.
   Checks that the Kubernetes agent makes follow their CronJobs; manage those with the agent's annotations, not here.
 ---
 
 # downbeat_check (Resource)
 
 A check watches one scheduled job. It expects pings on a cron schedule or at an interval, and goes down (and alerts) when a ping is late, missing or reports failure. Needs an `editor` key.
+
+A check is watched as soon as it is made: if no run is reported by the first expected time plus the grace period, it goes down and alerts. Create it when the job is ready to run, or set `paused` until then.
 
 Checks that the Kubernetes agent makes follow their CronJobs; manage those with the agent's annotations, not here.
 
@@ -78,7 +81,7 @@ resource "downbeat_check" "etl" {
 - `heartbeat_seconds` (Number) For long jobs and AI agents: the longest a run may go without a ping (log pings count) before the check goes down as stalled, 30 to 86400. 0 (the default) for off.
 - `interval_seconds` (Number) Expected seconds between pings, for jobs that run at a fixed interval.
 - `max_runtime_seconds` (Number) Longest a run may take after its start ping before the check goes down. 0 (the default) for no limit.
-- `paused` (Boolean) A paused check expects no pings and sends no alerts. Pings are still stored.
+- `paused` (Boolean) A paused check expects no pings and sends no alerts. Pings are still stored. Pausing a check that is down ends the outage, without an alert. Setting it back to `false` resumes the check; Downbeat refuses that while the check's Kubernetes CronJob is suspended or the plan has no room for the check.
 - `time_zone` (String) IANA time zone the cron expression runs in, e.g. `Europe/Berlin`. Default `UTC`.
 
 ### Read-Only
@@ -86,7 +89,7 @@ resource "downbeat_check" "etl" {
 - `created_at` (String) When the check was made (RFC 3339).
 - `id` (String) The check's id.
 - `ping_url` (String, Sensitive) Where the job pings, e.g. `curl -fsS -m 10 --retry 5 $PING_URL`. Anyone with it can ping, so it is sensitive.
-- `status` (String) `new` (no ping yet), `up`, `running`, `down` or `paused`, as of the last refresh.
+- `status` (String) As of the last refresh: `new` (waiting for a run that is not overdue: none was reported yet, or the check was resumed after its last run failed or was missed), `up`, `running`, `down` (until a run succeeds) or `paused`. New values can be added.
 
 <a id="nestedatt--assertions"></a>
 ### Nested Schema for `assertions`

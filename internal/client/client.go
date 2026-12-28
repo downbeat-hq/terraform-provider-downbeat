@@ -181,6 +181,7 @@ type Check struct {
 	AlertEmails       []string    `json:"alert_emails"`
 	ChannelIDs        []int64     `json:"channel_ids"`
 	LastPingAt        *time.Time  `json:"last_ping_at"`
+	RunStartedAt      *time.Time  `json:"run_started_at"`
 	NextDeadline      *time.Time  `json:"next_deadline"`
 	CreatedAt         time.Time   `json:"created_at"`
 	Kubernetes        *Kubernetes `json:"kubernetes,omitempty"`
