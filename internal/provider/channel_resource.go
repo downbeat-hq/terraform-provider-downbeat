@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -28,15 +29,16 @@ func newChannelResource() resource.Resource { return &channelResource{} }
 type channelResource struct{ client *client.Client }
 
 type channelModel struct {
-	ID            types.String `tfsdk:"id"`
-	Kind          types.String `tfsdk:"kind"`
-	URL           types.String `tfsdk:"url"`
-	UserKey       types.String `tfsdk:"user_key"`
-	Token         types.String `tfsdk:"token"`
-	Name          types.String `tfsdk:"name"`
-	Target        types.String `tfsdk:"target"`
-	SigningSecret types.String `tfsdk:"signing_secret"`
-	CreatedAt     types.String `tfsdk:"created_at"`
+	ID                types.String `tfsdk:"id"`
+	Kind              types.String `tfsdk:"kind"`
+	URL               types.String `tfsdk:"url"`
+	UserKey           types.String `tfsdk:"user_key"`
+	Token             types.String `tfsdk:"token"`
+	Name              types.String `tfsdk:"name"`
+	IncludeRunDetails types.Bool   `tfsdk:"include_run_details"`
+	Target            types.String `tfsdk:"target"`
+	SigningSecret     types.String `tfsdk:"signing_secret"`
+	CreatedAt         types.String `tfsdk:"created_at"`
 }
 
 func (r *channelResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -96,6 +98,15 @@ func (r *channelResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Validators:          []validator.String{stringvalidator.LengthBetween(1, 100)},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
+			"include_run_details": schema.BoolAttribute{
+				Optional: true, Computed: true,
+				MarkdownDescription: "Whether alerts to this channel also carry the link to the run and the end of its output (at most 10 lines and 1,000 characters). " +
+					"Everyone who reads the channel sees that text, and job output can hold things they should not see, such as passwords or customer data. " +
+					"Left out, a new channel gets `false` and an existing one keeps its setting, also one changed in the interface.",
+				// State from before this attribute existed has null here: it
+				// must not become the planned value.
+				PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseNonNullStateForUnknown()},
+			},
 			"target": schema.StringAttribute{
 				Computed: true, MarkdownDescription: "Where it goes, shortened so that no secret part shows, e.g. `example.com/…`.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
@@ -149,6 +160,7 @@ func (m *channelModel) fromAPI(c client.Channel) {
 	m.ID = types.StringValue(strconv.FormatInt(c.ID, 10))
 	m.Kind = types.StringValue(c.Kind)
 	m.Name = types.StringValue(c.Name)
+	m.IncludeRunDetails = types.BoolValue(c.IncludeRunDetails)
 	m.Target = types.StringValue(c.Target)
 	m.CreatedAt = timeString(c.CreatedAt)
 	if c.SigningSecret != "" {
@@ -174,11 +186,12 @@ func (r *channelResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 	c, err := r.client.CreateChannel(ctx, client.NewChannel{
-		Kind:    plan.Kind.ValueString(),
-		URL:     plan.URL.ValueString(),
-		UserKey: plan.UserKey.ValueString(),
-		Token:   plan.Token.ValueString(),
-		Name:    plan.Name.ValueString(), // empty when unknown: the API picks the default
+		Kind:              plan.Kind.ValueString(),
+		URL:               plan.URL.ValueString(),
+		UserKey:           plan.UserKey.ValueString(),
+		Token:             plan.Token.ValueString(),
+		Name:              plan.Name.ValueString(),            // empty when unknown: the API picks the default
+		IncludeRunDetails: plan.IncludeRunDetails.ValueBool(), // false when unknown
 	})
 	if err != nil {
 		apiError(&resp.Diagnostics, "create channel", err)
@@ -222,14 +235,21 @@ func (r *channelResource) Update(ctx context.Context, req resource.UpdateRequest
 	if !ok {
 		return
 	}
+	var patch client.ChannelPatch
+	if !plan.Name.IsUnknown() && !plan.Name.Equal(state.Name) {
+		patch.Name = plan.Name.ValueStringPointer()
+	}
+	if !plan.IncludeRunDetails.IsUnknown() && !plan.IncludeRunDetails.Equal(state.IncludeRunDetails) {
+		patch.IncludeRunDetails = plan.IncludeRunDetails.ValueBoolPointer()
+	}
 	var (
 		c   client.Channel
 		err error
 	)
-	if !plan.Name.IsUnknown() && !plan.Name.Equal(state.Name) {
-		c, err = r.client.RenameChannel(ctx, id, plan.Name.ValueString())
-	} else {
+	if patch == (client.ChannelPatch{}) {
 		c, err = r.client.GetChannel(ctx, id)
+	} else {
+		c, err = r.client.UpdateChannel(ctx, id, patch)
 	}
 	if err != nil {
 		apiError(&resp.Diagnostics, "update channel", err)

@@ -42,6 +42,16 @@ resource "downbeat_channel" "ntfy" {
   url  = "https://ntfy.sh/acme-backups"
 }
 
+# Alerts here also carry the link to the run and the end of its output. That
+# text can hold passwords or customer data: switch it on only where every
+# reader may see it.
+resource "downbeat_channel" "backup_team" {
+  kind                = "slack"
+  url                 = var.backup_team_webhook_url
+  name                = "#backup-team"
+  include_run_details = true
+}
+
 resource "downbeat_channel" "pushover" {
   kind     = "pushover"
   user_key = var.pushover_user_key
@@ -58,6 +68,7 @@ resource "downbeat_channel" "pushover" {
 
 ### Optional
 
+- `include_run_details` (Boolean) Whether alerts to this channel also carry the link to the run and the end of its output (at most 10 lines and 1,000 characters). Everyone who reads the channel sees that text, and job output can hold things they should not see, such as passwords or customer data. Left out, a new channel gets `false` and an existing one keeps its setting, also one changed in the interface.
 - `name` (String) What the interface calls it, 1 to 100 characters. Default: the kind (`Slack`, `Webhook`).
 - `token` (String, Sensitive) For `ntfy`: an access token, if the topic needs one. For `pushover`: the API token of your own Pushover application, needed when the Downbeat server has none of its own. Never shown again. Changing it replaces the channel.
 - `url` (String, Sensitive) For `slack`, the incoming-webhook address (`https://hooks.slack.com/services/...`). For `webhook`, a public `https://` address. For `ntfy`, the topic address (`https://ntfy.sh/<topic>` or your own server). Not used for `pushover`. Downbeat never shows it again, so changes made outside Terraform are not detected. Changing it replaces the channel (and, for webhooks, its signing secret).

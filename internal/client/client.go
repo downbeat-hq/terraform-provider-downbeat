@@ -260,24 +260,33 @@ func (c *Client) DeleteCheck(ctx context.Context, id string) error {
 
 // Channel is a Slack, Telegram, ntfy, Pushover or webhook channel.
 type Channel struct {
-	ID            int64     `json:"id"`
-	Kind          string    `json:"kind"`
-	Name          string    `json:"name"`
-	Target        string    `json:"target"`
-	SigningSecret string    `json:"signing_secret,omitempty"`
-	LastError     *string   `json:"last_error"`
-	Checks        int       `json:"checks"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            int64  `json:"id"`
+	Kind          string `json:"kind"`
+	Name          string `json:"name"`
+	Target        string `json:"target"`
+	SigningSecret string `json:"signing_secret,omitempty"`
+	// Alerts also carry the link to the run and the end of its output.
+	IncludeRunDetails bool      `json:"include_run_details"`
+	LastError         *string   `json:"last_error"`
+	Checks            int       `json:"checks"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // NewChannel is the body that adds a Slack, webhook, ntfy or Pushover
 // channel.
 type NewChannel struct {
-	Kind    string `json:"kind"`
-	URL     string `json:"url,omitempty"`
-	UserKey string `json:"user_key,omitempty"`
-	Token   string `json:"token,omitempty"`
-	Name    string `json:"name,omitempty"`
+	Kind              string `json:"kind"`
+	URL               string `json:"url,omitempty"`
+	UserKey           string `json:"user_key,omitempty"`
+	Token             string `json:"token,omitempty"`
+	Name              string `json:"name,omitempty"`
+	IncludeRunDetails bool   `json:"include_run_details,omitempty"`
+}
+
+// ChannelPatch changes the fields that are set. The API refuses an empty one.
+type ChannelPatch struct {
+	Name              *string `json:"name,omitempty"`
+	IncludeRunDetails *bool   `json:"include_run_details,omitempty"`
 }
 
 func (c *Client) ListChannels(ctx context.Context) ([]Channel, error) {
@@ -300,9 +309,9 @@ func (c *Client) CreateChannel(ctx context.Context, in NewChannel) (Channel, err
 	return ch, err
 }
 
-func (c *Client) RenameChannel(ctx context.Context, id int64, name string) (Channel, error) {
+func (c *Client) UpdateChannel(ctx context.Context, id int64, in ChannelPatch) (Channel, error) {
 	var ch Channel
-	err := c.do(ctx, http.MethodPatch, "/api/v1/channels/"+strconv.FormatInt(id, 10), map[string]string{"name": name}, &ch)
+	err := c.do(ctx, http.MethodPatch, "/api/v1/channels/"+strconv.FormatInt(id, 10), in, &ch)
 	return ch, err
 }
 

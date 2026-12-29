@@ -148,13 +148,14 @@ func newChannelDataSource() datasource.DataSource { return &channelDataSource{} 
 type channelDataSource struct{ client *client.Client }
 
 type channelDataModel struct {
-	ID        types.String `tfsdk:"id"`
-	Kind      types.String `tfsdk:"kind"`
-	Name      types.String `tfsdk:"name"`
-	Target    types.String `tfsdk:"target"`
-	LastError types.String `tfsdk:"last_error"`
-	Checks    types.Int64  `tfsdk:"checks"`
-	CreatedAt types.String `tfsdk:"created_at"`
+	ID                types.String `tfsdk:"id"`
+	Kind              types.String `tfsdk:"kind"`
+	Name              types.String `tfsdk:"name"`
+	IncludeRunDetails types.Bool   `tfsdk:"include_run_details"`
+	Target            types.String `tfsdk:"target"`
+	LastError         types.String `tfsdk:"last_error"`
+	Checks            types.Int64  `tfsdk:"checks"`
+	CreatedAt         types.String `tfsdk:"created_at"`
 }
 
 func (d *channelDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -175,6 +176,8 @@ func (d *channelDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 				Optional: true, Computed: true, MarkdownDescription: "`slack`, `telegram`, `ntfy`, `pushover` or `webhook`. Narrows a lookup by name.",
 				Validators: []validator.String{stringvalidator.OneOf("slack", "telegram", "ntfy", "pushover", "webhook")},
 			},
+			"include_run_details": schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether alerts to it also carry the link to the run and the end of its output, " +
+				"which can hold things the channel's readers should not see."},
 			"target":     schema.StringAttribute{Computed: true, MarkdownDescription: "Where it goes, shortened so that no secret part shows."},
 			"last_error": schema.StringAttribute{Computed: true, MarkdownDescription: "The last delivery problem; null when the last one worked."},
 			"checks":     schema.Int64Attribute{Computed: true, MarkdownDescription: "How many checks alert it."},
@@ -217,6 +220,7 @@ func (d *channelDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	cfg.ID = types.StringValue(strconv.FormatInt(c.ID, 10))
 	cfg.Kind = types.StringValue(c.Kind)
 	cfg.Name = types.StringValue(c.Name)
+	cfg.IncludeRunDetails = types.BoolValue(c.IncludeRunDetails)
 	cfg.Target = types.StringValue(c.Target)
 	cfg.LastError = types.StringPointerValue(c.LastError)
 	cfg.Checks = types.Int64Value(int64(c.Checks))
