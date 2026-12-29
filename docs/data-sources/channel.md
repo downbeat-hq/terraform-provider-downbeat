@@ -39,5 +39,6 @@ resource "downbeat_check" "backup" {
 
 - `checks` (Number) How many checks alert it.
 - `created_at` (String) When it was added (RFC 3339).
+- `include_run_details` (Boolean) Whether alerts to it also carry the link to the run and the end of its output, which can hold things the channel's readers should not see.
 - `last_error` (String) The last delivery problem; null when the last one worked.
 - `target` (String) Where it goes, shortened so that no secret part shows.

@@ -1,13 +1,19 @@
 package provider
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+
+	"github.com/downbeat-hq/terraform-provider-downbeat/internal/client"
 )
 
 func TestAccCheck(t *testing.T) {
@@ -245,6 +251,112 @@ resource "downbeat_channel" "s" {
 					resource.TestCheckResourceAttr("downbeat_channel.s", "name", "Slack"),
 					resource.TestCheckNoResourceAttr("downbeat_channel.s", "signing_secret"),
 				),
+			},
+		},
+	})
+}
+
+func TestAccChannelRunDetails(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+	cfg := func(n, extra string) string {
+		return fmt.Sprintf(`
+resource "downbeat_channel" "w" {
+  kind = "webhook"
+  url  = "https://example.com/tf-acc/%s"
+  name = %q
+  %s
+}`, name, n, extra)
+	}
+	const on, off = "include_run_details = true", "include_run_details = false"
+	var id string
+	// outside flips the switch as someone in the interface would.
+	outside := func(v bool) func() {
+		return func() {
+			c := client.New(os.Getenv("DOWNBEAT_BASE_URL"), os.Getenv("DOWNBEAT_API_KEY"), "test")
+			n, err := strconv.ParseInt(id, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.UpdateChannel(context.Background(), n, client.ChannelPatch{IncludeRunDetails: &v}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	is := func(n, v string) resource.TestCheckFunc {
+		return resource.ComposeAggregateTestCheckFunc(
+			resource.TestCheckResourceAttr("downbeat_channel.w", "name", n),
+			resource.TestCheckResourceAttr("downbeat_channel.w", "include_run_details", v),
+			resource.TestCheckResourceAttrPtr("downbeat_channel.w", "id", &id), // never replaced
+		)
+	}
+	planned := func(a plancheck.ResourceActionType) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("downbeat_channel.w", a)}}
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(name, "") + `
+resource "downbeat_channel" "on" {
+  kind                = "slack"
+  url                 = "https://hooks.slack.com/services/T000/B000/x"
+  include_run_details = true
+}
+
+data "downbeat_channel" "on" {
+  id = downbeat_channel.on.id
+}`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					func(s *terraform.State) error {
+						id = s.RootModule().Resources["downbeat_channel.w"].Primary.ID
+						return nil
+					},
+					resource.TestCheckResourceAttr("downbeat_channel.w", "include_run_details", "false"),
+					resource.TestCheckResourceAttr("downbeat_channel.on", "include_run_details", "true"),
+					resource.TestCheckResourceAttr("data.downbeat_channel.on", "include_run_details", "true"),
+				),
+			},
+			{
+				// Not in the configuration: what the interface set stays.
+				PreConfig:        outside(true),
+				Config:           cfg(name, ""),
+				ConfigPlanChecks: planned(plancheck.ResourceActionNoop),
+				Check:            is(name, "true"),
+			},
+			{
+				ResourceName:            "downbeat_channel.w",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"url", "signing_secret"},
+			},
+			{
+				// A rename leaves it on.
+				Config: cfg(name+"-2", ""),
+				Check:  is(name+"-2", "true"),
+			},
+			{
+				// Name and switch together, true to false.
+				Config:           cfg(name, off),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				Check:            is(name, "false"),
+			},
+			{
+				Config: cfg(name, on),
+				Check:  is(name, "true"),
+			},
+			{
+				// In the configuration: a change in the interface is put back.
+				PreConfig:        outside(false),
+				Config:           cfg(name, on),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				Check:            is(name, "true"),
+			},
+			{
+				// Taken out of the configuration: it stays as it was.
+				Config:           cfg(name, ""),
+				ConfigPlanChecks: planned(plancheck.ResourceActionNoop),
+				Check:            is(name, "true"),
 			},
 		},
 	})

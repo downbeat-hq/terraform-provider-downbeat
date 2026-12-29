@@ -21,6 +21,16 @@ resource "downbeat_channel" "ntfy" {
   url  = "https://ntfy.sh/acme-backups"
 }
 
+# Alerts here also carry the link to the run and the end of its output. That
+# text can hold passwords or customer data: switch it on only where every
+# reader may see it.
+resource "downbeat_channel" "backup_team" {
+  kind                = "slack"
+  url                 = var.backup_team_webhook_url
+  name                = "#backup-team"
+  include_run_details = true
+}
+
 resource "downbeat_channel" "pushover" {
   kind     = "pushover"
   user_key = var.pushover_user_key
