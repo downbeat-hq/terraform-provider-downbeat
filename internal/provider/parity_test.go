@@ -56,6 +56,14 @@ var notInTerraform = map[string]string{
 	"listMaintenanceWindows": "the resource reads its window by id",
 	"listServiceAccounts":    "the resource reads its service account by id",
 	"listStatusPages":        "the resource reads its page by id",
+	"getMember":              "the resource finds its person by address, among the members and the invites",
+
+	"sendTestPing":    "an action, not configuration",
+	"testChannel":     "an action, not configuration",
+	"resendInvite":    "an action, not configuration",
+	"forgetAgent":     "an action, not configuration",
+	"previewNextRuns": "a question about a schedule, not configuration",
+	"connectTelegram": "a person has to press Start in Telegram; the data source reads the channel",
 }
 
 // notInResource are the fields of request bodies that a resource lacks, as
@@ -78,6 +86,7 @@ var notShown = map[string]string{
 	"downbeat_member sent_at":         "a log of what happened, not configuration",
 	"downbeat_member undelivered":     "whether the email arrived, not configuration",
 	"downbeat_status_page updated_at": "a log of what happened, not configuration",
+	"downbeat_status_page current":    "what the page shows now, not configuration",
 }
 
 // skips are the three lists.
