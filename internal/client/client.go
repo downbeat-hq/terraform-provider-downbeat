@@ -148,6 +148,17 @@ func (c *Client) Me(ctx context.Context) (Me, error) {
 	return m, err
 }
 
+// Account is the account of the key.
+type Account struct {
+	Name string `json:"name"`
+}
+
+func (c *Client) UpdateAccount(ctx context.Context, name string) (Account, error) {
+	var a Account
+	err := c.do(ctx, http.MethodPatch, "/api/v1/account", map[string]string{"name": name}, &a)
+	return a, err
+}
+
 // ---- checks ----
 
 // Kubernetes is set on checks the Kubernetes agent made.

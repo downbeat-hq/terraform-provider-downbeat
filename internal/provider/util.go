@@ -77,9 +77,11 @@ func emptySet(t attr.Type) types.Set {
 }
 
 // trimmed refuses empty text and spaces around it, which Downbeat would drop:
-// what it keeps would then not be what was planned.
+// what it keeps would then not be what was planned. A space is any that Unicode
+// has, such as a no-break one, as for Downbeat; \s alone knows only a few.
 func trimmed() validator.String {
-	return stringvalidator.RegexMatches(regexp.MustCompile(`^\S(?:(?s:.*)\S)?$`), "must not be empty, or start or end with a space")
+	const visible = `[^\s\v\x{85}\p{Z}]`
+	return stringvalidator.RegexMatches(regexp.MustCompile(`^`+visible+`(?:(?s:.*)`+visible+`)?$`), "must not be empty, or start or end with a space")
 }
 
 // plainEmail refuses what is not an address alone, such as one with a name.

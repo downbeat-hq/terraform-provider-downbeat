@@ -35,7 +35,7 @@ func onlyLocal(t *testing.T) *client.Client {
 	preCheck(t)
 	base := os.Getenv("DOWNBEAT_BASE_URL")
 	if err := isLocal(base); err != nil {
-		t.Skipf("sends emails or changes people's access, so it runs only against a Downbeat on this machine: %v", err)
+		t.Skipf("sends emails, changes people's access or renames the account, so it runs only against a Downbeat on this machine: %v", err)
 	}
 	return client.New(base, os.Getenv("DOWNBEAT_API_KEY"), "test")
 }

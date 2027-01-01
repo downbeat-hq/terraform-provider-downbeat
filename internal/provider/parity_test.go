@@ -77,6 +77,14 @@ var notInResource = map[string]string{
 // notShown are the fields of answers that neither the resource nor the data
 // source of that name shows, written the same way.
 var notShown = map[string]string{
+	"downbeat_account account":            "its name shows it",
+	"downbeat_account role":               "of the key, which downbeat_me shows",
+	"downbeat_account kind":               "of the key, which downbeat_me shows",
+	"downbeat_account email":              "of a person who is signed in, and the provider has a key",
+	"downbeat_account service_account_id": "of the key, which downbeat_me shows",
+	"downbeat_account service_account":    "of the key, which downbeat_me shows",
+	"downbeat_account key_id":             "of the key, which downbeat_me shows",
+
 	"downbeat_api_key keys":           "the list that the resource finds its key in",
 	"downbeat_api_key revoked_at":     "a revoked key leaves the state",
 	"downbeat_service_account keys":   "downbeat_api_key manages them",
