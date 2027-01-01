@@ -1,4 +1,4 @@
-.PHONY: build test testacc lint docs
+.PHONY: build test testacc lint docs api
 
 build:
 	go build -o terraform-provider-downbeat .
@@ -20,3 +20,6 @@ lint:
 
 docs:  ## regenerate docs/ from the schema and examples/
 	go generate ./...
+
+api:  ## fetch the API's public description again, for parity_test.go
+	curl -fsS -o api/openapi.json https://api.downbeat.sh/api/v1/openapi.json

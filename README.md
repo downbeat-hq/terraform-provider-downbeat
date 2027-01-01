@@ -1,8 +1,9 @@
 # Terraform provider for Downbeat
 
 Manage [Downbeat](https://downbeat.sh) as code with Terraform or OpenTofu:
-checks for your scheduled jobs, the Slack and webhook channels they alert,
-and the service accounts and API keys your automation uses.
+checks for your scheduled jobs, the channels they alert, maintenance windows,
+status pages, the people in your account, and the service accounts and API
+keys your automation uses. Only the plan and payments stay in the interface.
 
 ```hcl
 terraform {
@@ -30,16 +31,21 @@ resource "downbeat_check" "backup" {
 ```
 
 Make an API key under **Settings → Service accounts** in Downbeat: an
-`editor` key manages checks and channels, an `admin` key also manages
-service accounts and keys.
+`editor` key manages checks, channels, maintenance windows and status pages,
+an `admin` key also manages people, service accounts and keys.
 
 | Resources | Data sources |
 | --- | --- |
 | `downbeat_check` | `downbeat_check` (by id or name) |
 | `downbeat_channel` (Slack, webhook, ntfy, Pushover) | `downbeat_channel` (incl. Telegram) |
 | `downbeat_service_account` | `downbeat_me` |
-| `downbeat_api_key` | |
+| `downbeat_api_key` | `downbeat_cluster` (by id or name) |
 | `downbeat_maintenance_window` | |
+| `downbeat_status_page` | |
+| `downbeat_member` | |
+
+`downbeat_member` acts on a real person's access: destroying it removes them
+from the account. Read [its page](docs/resources/member.md) first.
 
 Full reference: [docs/](docs/index.md), also shown on the registry.
 
@@ -51,11 +57,20 @@ Needs Go (the version in `go.mod`) and Terraform or OpenTofu.
 make test       # unit tests
 make testacc    # acceptance tests: real objects on a Downbeat you point it at
 make docs       # regenerate docs/ after changing a schema or examples/
+make api        # fetch the API's public description again, for the test below
 ```
 
 Acceptance tests need `DOWNBEAT_BASE_URL` and an admin key in
 `DOWNBEAT_API_KEY`. They create and destroy their own objects (named
-`tf-acc-...`). Never point them at an account you care about.
+`tf-acc-...`). Never point them at an account you care about. Those for
+`downbeat_member` send invites and remove people, so they run only against a
+Downbeat on your own machine, and are skipped for any other address.
+
+`TestProviderCoversAPI` compares the provider with
+`api/openapi.json`, a copy of the
+[API's description](https://api.downbeat.sh/api/v1/openapi.json). It fails
+when the API has an operation or a field that the provider neither uses nor
+lists with a reason in `parity_test.go`.
 
 To try a local build, add a dev override to `~/.terraformrc` (or
 `~/.tofurc`):
