@@ -5,6 +5,7 @@ subcategory: ""
 description: |-
   The settings of the account that the provider's API key belongs to. Needs an admin key; a key with a lower role can read them, but not change them.
   The account is there already, so this makes no new one: creating the resource renames the account. Use one for each account, as two would rename it back and forth. To manage several accounts, give each its own provider block with an alias.
+  ~> If you give the provider a key of another account, that account's name looks like drift, and the next apply renames that account. Before you manage an account, import it by its present name: that fails with a key of another account, and the plan then shows the old name.
   Destroying the resource changes nothing: the account stays, with the name it has.
 ---
 
@@ -13,6 +14,8 @@ description: |-
 The settings of the account that the provider's API key belongs to. Needs an `admin` key; a key with a lower role can read them, but not change them.
 
 The account is there already, so this makes no new one: creating the resource renames the account. Use one for each account, as two would rename it back and forth. To manage several accounts, give each its own `provider` block with an `alias`.
+
+~> If you give the provider a key of another account, that account's name looks like drift, and the next apply renames that account. Before you manage an account, import it by its present name: that fails with a key of another account, and the plan then shows the old name.
 
 Destroying the resource changes nothing: the account stays, with the name it has.
 

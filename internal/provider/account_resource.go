@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -40,13 +41,15 @@ func (r *accountResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 		MarkdownDescription: "The settings of the account that the provider's API key belongs to. Needs an `admin` key; a key with a lower role can read them, but not change them.\n\n" +
 			"The account is there already, so this makes no new one: creating the resource renames the account. " +
 			"Use one for each account, as two would rename it back and forth. To manage several accounts, give each its own `provider` block with an `alias`.\n\n" +
+			"~> If you give the provider a key of another account, that account's name looks like drift, and the next apply renames that account. " +
+			"Before you manage an account, import it by its present name: that fails with a key of another account, and the plan then shows the old name.\n\n" +
 			"Destroying the resource changes nothing: the account stays, with the name it has.",
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
 				Required: true,
 				MarkdownDescription: "The account's name: one line of 1 to 100 characters. It tells people with several accounts which one they are in, " +
 					"and it is in the emails that invite someone or ask to confirm an alert address.",
-				Validators: []validator.String{stringvalidator.UTF8LengthBetween(1, 100), trimmed()},
+				Validators: append([]validator.String{stringvalidator.UTF8LengthBetween(1, 100), trimmed()}, asKept()...),
 			},
 		},
 	}
@@ -54,6 +57,17 @@ func (r *accountResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 
 func (r *accountResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = resourceClient(req, resp)
+}
+
+// asKept refuses what Downbeat would change in an account's name, or refuse, so
+// that the name it keeps is the one that was planned.
+func asKept() []validator.String {
+	return []validator.String{
+		stringvalidator.RegexMatches(regexp.MustCompile(`^(?:[^\s\v\x{85}\p{Z}]| )*$`),
+			"must be one line, without tabs or spaces other than the plain one (a pasted name can hold a no-break space)"),
+		stringvalidator.RegexMatches(regexp.MustCompile(`^(?:[^\x{200C}\x{200D}](?:(?s:.*)[^\x{200C}\x{200D}])?)?$`),
+			"must not start or end with an invisible joiner (U+200C or U+200D)"),
+	}
 }
 
 // ModifyPlan says what destroying does not do.
@@ -64,25 +78,29 @@ func (r *accountResource) ModifyPlan(_ context.Context, req resource.ModifyPlanR
 	}
 }
 
-// rename is Create and Update. It returns false after an error.
-func (r *accountResource) rename(ctx context.Context, name string, diags *diag.Diagnostics) bool {
+// rename returns the name that the account has after it, or "" when that is
+// the one from before. It adds an error unless that is the name asked for.
+func (r *accountResource) rename(ctx context.Context, name string, diags *diag.Diagnostics) (kept string) {
 	a, err := r.client.UpdateAccount(ctx, name)
 	if err != nil {
 		apiError(diags, "rename the account", err)
-		return false
+		return ""
 	}
 	if a.Name != name {
 		diags.AddAttributeError(path.Root("name"), "Downbeat keeps another name",
 			fmt.Sprintf("The account is now called %q, not %q. Write the name as Downbeat keeps it.", a.Name, name))
-		return false
 	}
-	return true
+	return a.Name
 }
 
 func (r *accountResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan accountModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || !r.rename(ctx, plan.Name.ValueString(), &resp.Diagnostics) {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	r.rename(ctx, plan.Name.ValueString(), &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
@@ -100,10 +118,13 @@ func (r *accountResource) Read(ctx context.Context, _ resource.ReadRequest, resp
 func (r *accountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan accountModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() || !r.rename(ctx, plan.Name.ValueString(), &resp.Diagnostics) {
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+	// Also after an error: the account may have another name than before.
+	if kept := r.rename(ctx, plan.Name.ValueString(), &resp.Diagnostics); kept != "" {
+		resp.Diagnostics.Append(resp.State.Set(ctx, accountModel{Name: types.StringValue(kept)})...)
+	}
 }
 
 // Delete leaves the account alone: see ModifyPlan.

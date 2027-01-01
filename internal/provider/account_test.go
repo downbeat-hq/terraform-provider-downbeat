@@ -124,21 +124,49 @@ func TestAccountImport(t *testing.T) {
 func TestAccountName(t *testing.T) {
 	api := &fakeAccount{name: "Acme", role: "admin"}
 	tf := newResourceTF(t, "downbeat_account", api)
-	// Spaces as Unicode has them, all of which Downbeat cuts off.
-	for _, name := range []string{"", " ", " a", "a ", "a\t", "a\n", "\va", "a\u0085", "\u00a0a", "a\u2003", "a\u2028", "a\u3000", strings.Repeat("é", 101)} {
+	// Spaces as Unicode has them, and joiners at the ends: Downbeat cuts them
+	// off, or makes them plain ones, or refuses the name.
+	for _, name := range []string{"", " ", " a", "a ", "a\t", "a\n", "\va", "a\u0085", "\u00a0a", "a\u2003", "a\u2028", "a\u3000", "Ac\u00a0me", "日本\u3000語", "a\nb", "a\tb", "a\u2028b", "\u200dAcme", "Acme\u200d", "\u200cAcme", "Acme\u200c", strings.Repeat("é", 101)} {
 		if tf.invalid(named(name)) == "" {
 			t.Errorf("%q is taken", name)
 		}
 	}
-	for _, name := range []string{"a", "Acme – Ops & co", "Ac\u00a0me", "日本 語", strings.Repeat("é", 100)} {
+	for _, name := range []string{"a", "Acme – Ops & co", "日本 語", "Ac  me", "👩\u200d💻 team", strings.Repeat("é", 100)} {
 		if p := tf.invalid(named(name)); p != "" {
 			t.Errorf("%q: %s", name, p)
 		}
 	}
 
-	api.keeps = func(s string) string { return strings.TrimRight(s, "\u200d") }
-	if _, p := tf.try(named("Acme\u200d")); !strings.Contains(p, `now called "Acme", not "Acme\u200d"`) {
-		t.Fatalf("kept in another way: %q", p)
+}
+
+// Downbeat keeps another name than it was sent.
+func TestAccountNameKeptOtherwise(t *testing.T) {
+	api := &fakeAccount{name: "Before", role: "admin", keeps: func(s string) string { return strings.ReplaceAll(s, "&", "and") }}
+	tf := newResourceTF(t, "downbeat_account", api)
+	const says = `now called "Ops and co", not "Ops & co"`
+	if _, p := tf.try(named("Ops & co")); !strings.Contains(p, says) || !tf.state.IsNull() {
+		t.Fatalf("create: %q, %s", p, tf.state)
+	}
+
+	tf.apply(named("Acme"))
+	if _, p := tf.try(named("Ops & co")); !strings.Contains(p, says) {
+		t.Fatalf("update: %q", p)
+	}
+	tf.want("right after the update that failed", named("Ops and co"))
+	if tf.apply(named("Ops and co")) {
+		t.Fatal("written as kept, and the plan is not empty")
+	}
+}
+
+// The name can come from another resource, and is unknown until that is made.
+func TestAccountNameUnknown(t *testing.T) {
+	tf := newResourceTF(t, "downbeat_account", &fakeAccount{name: "Acme", role: "admin"})
+	for _, what := range []string{"create", "update"} {
+		plan, _ := tf.plan(map[string]any{"name": tftypes.UnknownValue}) // fails on an error or a warning
+		if name := tf.attrs(tf.decode(plan.PlannedState))["name"]; name.IsKnown() {
+			t.Fatalf("%s: planned %s", what, name)
+		}
+		tf.apply(named("Acme"))
 	}
 }
 
