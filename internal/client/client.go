@@ -333,6 +333,30 @@ func (c *Client) DeleteChannel(ctx context.Context, id int64) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/channels/"+strconv.FormatInt(id, 10), nil, nil)
 }
 
+// AlertEmail is an address that checks alert by email. The API lists it while
+// a check alerts it or its run details are on.
+type AlertEmail struct {
+	ID                int64  `json:"id"`
+	Email             string `json:"email"`
+	Confirmed         bool   `json:"confirmed"`
+	Checks            int    `json:"checks"`
+	IncludeRunDetails bool   `json:"include_run_details"`
+}
+
+func (c *Client) ListAlertEmails(ctx context.Context) ([]AlertEmail, error) {
+	var out struct {
+		AlertEmails []AlertEmail `json:"alert_emails"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/alert-emails", nil, &out)
+	return out.AlertEmails, err
+}
+
+func (c *Client) UpdateAlertEmail(ctx context.Context, id int64, runDetails bool) (AlertEmail, error) {
+	var a AlertEmail
+	err := c.do(ctx, http.MethodPatch, "/api/v1/alert-emails/"+strconv.FormatInt(id, 10), map[string]bool{"include_run_details": runDetails}, &a)
+	return a, err
+}
+
 // ---- service accounts and keys ----
 
 // Key is an API key, without its secret.

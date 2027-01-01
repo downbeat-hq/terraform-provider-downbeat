@@ -82,6 +82,11 @@ func trimmed() validator.String {
 	return stringvalidator.RegexMatches(regexp.MustCompile(`^\S(?:(?s:.*)\S)?$`), "must not be empty, or start or end with a space")
 }
 
+// plainEmail refuses what is not an address alone, such as one with a name.
+func plainEmail() validator.String {
+	return stringvalidator.RegexMatches(regexp.MustCompile(`^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$`), "must be a plain email address, e.g. sam@example.com")
+}
+
 func apiError(diags *diag.Diagnostics, what string, err error) {
 	diags.AddError("Downbeat: could not "+what, err.Error())
 }

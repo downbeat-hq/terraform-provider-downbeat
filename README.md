@@ -43,6 +43,7 @@ an `admin` key also manages people, service accounts and keys.
 | `downbeat_maintenance_window` | |
 | `downbeat_status_page` | |
 | `downbeat_member` | |
+| `downbeat_alert_email` (run details in alerts by email) | |
 
 `downbeat_member` acts on a real person's access: destroying it removes them
 from the account. Read [its page](docs/resources/member.md) first.
@@ -63,8 +64,9 @@ make api        # fetch the API's public description again, for the test below
 Acceptance tests need `DOWNBEAT_BASE_URL` and an admin key in
 `DOWNBEAT_API_KEY`. They create and destroy their own objects (named
 `tf-acc-...`). Never point them at an account you care about. Those for
-`downbeat_member` send invites and remove people, so they run only against a
-Downbeat on your own machine, and are skipped for any other address.
+`downbeat_member` and `downbeat_alert_email` send emails, and the first also
+removes people, so they run only against a Downbeat on your own machine, and
+are skipped for any other address.
 
 `TestProviderCoversAPI` compares the provider with
 `api/openapi.json`, a copy of the

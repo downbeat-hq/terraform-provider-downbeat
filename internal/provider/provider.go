@@ -95,6 +95,7 @@ func (p *downbeatProvider) Resources(context.Context) []func() resource.Resource
 		newWindowResource,
 		newStatusPageResource,
 		newMemberResource,
+		newAlertEmailResource,
 	}
 }
 

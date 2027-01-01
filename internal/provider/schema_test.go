@@ -21,7 +21,7 @@ func TestSchemas(t *testing.T) {
 	for _, d := range resp.Diagnostics {
 		t.Errorf("%s: %s", d.Summary, d.Detail)
 	}
-	for _, name := range []string{"downbeat_check", "downbeat_channel", "downbeat_service_account", "downbeat_api_key", "downbeat_maintenance_window", "downbeat_status_page", "downbeat_member"} {
+	for _, name := range []string{"downbeat_check", "downbeat_channel", "downbeat_service_account", "downbeat_api_key", "downbeat_maintenance_window", "downbeat_status_page", "downbeat_member", "downbeat_alert_email"} {
 		if resp.ResourceSchemas[name] == nil {
 			t.Errorf("missing resource %s", name)
 		}

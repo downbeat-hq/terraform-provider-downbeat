@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -67,7 +66,7 @@ func (r *memberResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Required: true,
 				MarkdownDescription: "The person's address. Upper and lower case are the same. " +
 					"Another address is another person: changing it removes this one, or cancels their invite, and invites the other, who must not be a member or invited yet.",
-				Validators: []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$`), "must be a plain email address, e.g. sam@example.com")},
+				Validators: []validator.String{plainEmail()},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
 					func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 						resp.RequiresReplace = !sameEmail(req.StateValue.ValueString(), req.PlanValue.ValueString())
@@ -94,7 +93,8 @@ func (r *memberResource) Configure(_ context.Context, req resource.ConfigureRequ
 	r.client = resourceClient(req, resp)
 }
 
-// sameEmail compares addresses as Downbeat does.
+// sameEmail compares people's addresses as Downbeat does. The addresses that
+// checks alert are another matter: there, upper and lower case differ.
 func sameEmail(a, b string) bool {
 	return strings.ToLower(strings.TrimSpace(a)) == strings.ToLower(strings.TrimSpace(b))
 }
