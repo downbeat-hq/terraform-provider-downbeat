@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/downbeat-hq/terraform-provider-downbeat/internal/client"
@@ -71,6 +74,12 @@ func int64Set(ctx context.Context, in []int64, diags *diag.Diagnostics) types.Se
 
 func emptySet(t attr.Type) types.Set {
 	return types.SetValueMust(t, []attr.Value{})
+}
+
+// trimmed refuses empty text and spaces around it, which Downbeat would drop:
+// what it keeps would then not be what was planned.
+func trimmed() validator.String {
+	return stringvalidator.RegexMatches(regexp.MustCompile(`^\S(?:(?s:.*)\S)?$`), "must not be empty, or start or end with a space")
 }
 
 func apiError(diags *diag.Diagnostics, what string, err error) {

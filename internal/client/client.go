@@ -165,6 +165,13 @@ type Assertion struct {
 	Value  float64 `json:"value"`
 }
 
+// EmailKeywords sort emails to a check's address by their subject.
+type EmailKeywords struct {
+	Success []string `json:"success"`
+	Fail    []string `json:"fail"`
+	Start   []string `json:"start"`
+}
+
 // Check is a check as the API returns it.
 type Check struct {
 	ID                string      `json:"id"`
@@ -179,40 +186,47 @@ type Check struct {
 	HeartbeatSeconds  int64       `json:"heartbeat_seconds,omitempty"`
 	Assertions        []Assertion `json:"assertions"`
 	AlertEmails       []string    `json:"alert_emails"`
-	ChannelIDs        []int64     `json:"channel_ids"`
-	LastPingAt        *time.Time  `json:"last_ping_at"`
-	RunStartedAt      *time.Time  `json:"run_started_at"`
-	NextDeadline      *time.Time  `json:"next_deadline"`
-	CreatedAt         time.Time   `json:"created_at"`
-	Kubernetes        *Kubernetes `json:"kubernetes,omitempty"`
+	// Those of AlertEmails that nobody has confirmed: they get no alerts yet.
+	UnconfirmedEmails []string `json:"unconfirmed_emails"`
+	ChannelIDs        []int64  `json:"channel_ids"`
+	// Where emails count as pings; empty when the server has that off.
+	EmailAddress  string        `json:"email_address,omitempty"`
+	EmailKeywords EmailKeywords `json:"email_keywords"`
+	LastPingAt    *time.Time    `json:"last_ping_at"`
+	RunStartedAt  *time.Time    `json:"run_started_at"`
+	NextDeadline  *time.Time    `json:"next_deadline"`
+	CreatedAt     time.Time     `json:"created_at"`
+	Kubernetes    *Kubernetes   `json:"kubernetes,omitempty"`
 }
 
 // NewCheck is the body that creates a check.
 type NewCheck struct {
-	Name              string      `json:"name"`
-	Cron              string      `json:"cron,omitempty"`
-	IntervalSeconds   int64       `json:"interval_seconds,omitempty"`
-	TimeZone          string      `json:"time_zone,omitempty"`
-	GraceSeconds      *int64      `json:"grace_seconds,omitempty"`
-	MaxRuntimeSeconds int64       `json:"max_runtime_seconds,omitempty"`
-	HeartbeatSeconds  int64       `json:"heartbeat_seconds,omitempty"`
-	Assertions        []Assertion `json:"assertions"`
-	AlertEmails       []string    `json:"alert_emails"`
-	ChannelIDs        []int64     `json:"channel_ids"`
+	Name              string         `json:"name"`
+	Cron              string         `json:"cron,omitempty"`
+	IntervalSeconds   int64          `json:"interval_seconds,omitempty"`
+	TimeZone          string         `json:"time_zone,omitempty"`
+	GraceSeconds      *int64         `json:"grace_seconds,omitempty"`
+	MaxRuntimeSeconds int64          `json:"max_runtime_seconds,omitempty"`
+	HeartbeatSeconds  int64          `json:"heartbeat_seconds,omitempty"`
+	Assertions        []Assertion    `json:"assertions"`
+	AlertEmails       []string       `json:"alert_emails"`
+	ChannelIDs        []int64        `json:"channel_ids"`
+	EmailKeywords     *EmailKeywords `json:"email_keywords,omitempty"`
 }
 
 // CheckPatch changes the fields that are set.
 type CheckPatch struct {
-	Name              *string      `json:"name,omitempty"`
-	Cron              *string      `json:"cron,omitempty"`
-	IntervalSeconds   *int64       `json:"interval_seconds,omitempty"`
-	TimeZone          *string      `json:"time_zone,omitempty"`
-	GraceSeconds      *int64       `json:"grace_seconds,omitempty"`
-	MaxRuntimeSeconds *int64       `json:"max_runtime_seconds,omitempty"`
-	HeartbeatSeconds  *int64       `json:"heartbeat_seconds,omitempty"`
-	Assertions        *[]Assertion `json:"assertions,omitempty"`
-	AlertEmails       *[]string    `json:"alert_emails,omitempty"`
-	ChannelIDs        *[]int64     `json:"channel_ids,omitempty"`
+	Name              *string        `json:"name,omitempty"`
+	Cron              *string        `json:"cron,omitempty"`
+	IntervalSeconds   *int64         `json:"interval_seconds,omitempty"`
+	TimeZone          *string        `json:"time_zone,omitempty"`
+	GraceSeconds      *int64         `json:"grace_seconds,omitempty"`
+	MaxRuntimeSeconds *int64         `json:"max_runtime_seconds,omitempty"`
+	HeartbeatSeconds  *int64         `json:"heartbeat_seconds,omitempty"`
+	Assertions        *[]Assertion   `json:"assertions,omitempty"`
+	AlertEmails       *[]string      `json:"alert_emails,omitempty"`
+	ChannelIDs        *[]int64       `json:"channel_ids,omitempty"`
+	EmailKeywords     *EmailKeywords `json:"email_keywords,omitempty"`
 }
 
 func (c *Client) ListChecks(ctx context.Context) ([]Check, error) {
@@ -243,12 +257,12 @@ func (c *Client) UpdateCheck(ctx context.Context, id string, in CheckPatch) (Che
 
 // SetPaused pauses or resumes a check.
 func (c *Client) SetPaused(ctx context.Context, id string, paused bool) (Check, error) {
-	op := "/resume"
-	if paused {
-		op = "/pause"
-	}
 	var ch Check
-	err := c.do(ctx, http.MethodPost, "/api/v1/checks/"+url.PathEscape(id)+op, nil, &ch)
+	if paused {
+		err := c.do(ctx, http.MethodPost, "/api/v1/checks/"+url.PathEscape(id)+"/pause", nil, &ch)
+		return ch, err
+	}
+	err := c.do(ctx, http.MethodPost, "/api/v1/checks/"+url.PathEscape(id)+"/resume", nil, &ch)
 	return ch, err
 }
 
@@ -457,4 +471,164 @@ func (c *Client) EndWindow(ctx context.Context, id string) (Window, error) {
 
 func (c *Client) DeleteWindow(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/maintenance/"+url.PathEscape(id), nil, nil)
+}
+
+// ---- status pages ----
+
+// StatusPage is a public page that shows some of the account's checks.
+type StatusPage struct {
+	ID          string            `json:"id"`
+	Slug        string            `json:"slug"`
+	URL         string            `json:"url"`
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Checks      []StatusPageCheck `json:"checks"`
+	CreatedAt   time.Time         `json:"created_at"`
+}
+
+// StatusPageCheck is a check on a status page. An empty label shows the
+// check's own name.
+type StatusPageCheck struct {
+	CheckID string `json:"check_id"`
+	Label   string `json:"label"`
+}
+
+// NewStatusPage is the body that creates a status page.
+type NewStatusPage struct {
+	Slug        string            `json:"slug"`
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Checks      []StatusPageCheck `json:"checks"`
+}
+
+// StatusPagePatch changes the fields that are set.
+type StatusPagePatch struct {
+	Slug        *string            `json:"slug,omitempty"`
+	Title       *string            `json:"title,omitempty"`
+	Description *string            `json:"description,omitempty"`
+	Checks      *[]StatusPageCheck `json:"checks,omitempty"`
+}
+
+func (c *Client) GetStatusPage(ctx context.Context, id string) (StatusPage, error) {
+	var p StatusPage
+	err := c.do(ctx, http.MethodGet, "/api/v1/status-pages/"+url.PathEscape(id), nil, &p)
+	return p, err
+}
+
+func (c *Client) CreateStatusPage(ctx context.Context, in NewStatusPage) (StatusPage, error) {
+	var p StatusPage
+	err := c.do(ctx, http.MethodPost, "/api/v1/status-pages", in, &p)
+	return p, err
+}
+
+func (c *Client) UpdateStatusPage(ctx context.Context, id string, in StatusPagePatch) (StatusPage, error) {
+	var p StatusPage
+	err := c.do(ctx, http.MethodPatch, "/api/v1/status-pages/"+url.PathEscape(id), in, &p)
+	return p, err
+}
+
+func (c *Client) DeleteStatusPage(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/status-pages/"+url.PathEscape(id), nil, nil)
+}
+
+// ---- people ----
+
+// Member is a person in the account.
+type Member struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+// Invite is an invite that waits to be accepted.
+type Invite struct {
+	ID        string    `json:"id"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (c *Client) ListMembers(ctx context.Context) ([]Member, error) {
+	var out struct {
+		Members []Member `json:"members"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/members", nil, &out)
+	return out.Members, err
+}
+
+func (c *Client) UpdateMember(ctx context.Context, id, role string) (Member, error) {
+	var m Member
+	err := c.do(ctx, http.MethodPatch, "/api/v1/members/"+url.PathEscape(id), map[string]string{"role": role}, &m)
+	return m, err
+}
+
+// RemoveMember ends the person's access at once.
+func (c *Client) RemoveMember(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/members/"+url.PathEscape(id), nil, nil)
+}
+
+// ListInvites lists the invites that wait: not accepted, cancelled or ended.
+func (c *Client) ListInvites(ctx context.Context) ([]Invite, error) {
+	var out struct {
+		Invites []Invite `json:"invites"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/invites", nil, &out)
+	return out.Invites, err
+}
+
+// CreateInvite sends the address an email.
+func (c *Client) CreateInvite(ctx context.Context, email, role string) (Invite, error) {
+	var i Invite
+	err := c.do(ctx, http.MethodPost, "/api/v1/invites", map[string]string{"email": email, "role": role}, &i)
+	return i, err
+}
+
+func (c *Client) CancelInvite(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/api/v1/invites/"+url.PathEscape(id), nil, nil)
+}
+
+// ---- clusters ----
+
+// Cluster is a Kubernetes cluster that an agent reports for.
+type Cluster struct {
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	AgentVersion string         `json:"agent_version"`
+	LastSyncAt   *time.Time     `json:"last_sync_at"`
+	Checks       int64          `json:"checks"`
+	CreatedAt    time.Time      `json:"created_at"`
+	Agents       []ClusterAgent `json:"agents"`
+}
+
+// ClusterAgent is one agent of a cluster.
+type ClusterAgent struct {
+	ID           string           `json:"id"`
+	Namespaces   []string         `json:"namespaces"`
+	Version      string           `json:"version"`
+	State        string           `json:"state"`
+	LastSyncAt   *time.Time       `json:"last_sync_at"`
+	Checks       int64            `json:"checks"`
+	SkippedCount int64            `json:"skipped_count"`
+	Skipped      []SkippedCronJob `json:"skipped"`
+}
+
+// SkippedCronJob is a CronJob that got no check.
+type SkippedCronJob struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Reason    string `json:"reason"`
+}
+
+func (c *Client) ListClusters(ctx context.Context) ([]Cluster, error) {
+	var out struct {
+		Clusters []Cluster `json:"clusters"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/v1/clusters", nil, &out)
+	return out.Clusters, err
+}
+
+func (c *Client) GetCluster(ctx context.Context, id string) (Cluster, error) {
+	var cl Cluster
+	err := c.do(ctx, http.MethodGet, "/api/v1/clusters/"+url.PathEscape(id), nil, &cl)
+	return cl, err
 }

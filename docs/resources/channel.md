@@ -5,6 +5,7 @@ subcategory: ""
 description: |-
   A Slack, webhook, ntfy or Pushover alert channel. Checks alert it when they list its id in channel_ids. Needs an editor key.
   Telegram chats are connected in the Downbeat interface, through the Downbeat bot; read them with the downbeat_channel data source.
+  The API can add a new channel to every existing check at once (all_checks). That happens once, when the channel is made, so there is no such setting here: list the channel in channel_ids of the checks that use it.
   Webhooks get a JSON POST signed with Downbeat-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>"> using signing_secret.
 ---
 
@@ -13,6 +14,8 @@ description: |-
 A Slack, webhook, ntfy or Pushover alert channel. Checks alert it when they list its id in `channel_ids`. Needs an `editor` key.
 
 Telegram chats are connected in the Downbeat interface, through the Downbeat bot; read them with the `downbeat_channel` data source.
+
+The API can add a new channel to every existing check at once (`all_checks`). That happens once, when the channel is made, so there is no such setting here: list the channel in `channel_ids` of the checks that use it.
 
 Webhooks get a JSON POST signed with `Downbeat-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>">` using `signing_secret`.
 

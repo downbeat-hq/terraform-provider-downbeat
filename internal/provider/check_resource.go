@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -16,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -29,6 +31,7 @@ import (
 var (
 	_ resource.ResourceWithConfigure   = (*checkResource)(nil)
 	_ resource.ResourceWithImportState = (*checkResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*checkResource)(nil)
 )
 
 func newCheckResource() resource.Resource { return &checkResource{} }
@@ -46,7 +49,10 @@ type checkModel struct {
 	HeartbeatSeconds  types.Int64  `tfsdk:"heartbeat_seconds"`
 	Assertions        types.List   `tfsdk:"assertions"`
 	AlertEmails       types.Set    `tfsdk:"alert_emails"`
+	UnconfirmedEmails types.Set    `tfsdk:"unconfirmed_emails"`
 	ChannelIDs        types.Set    `tfsdk:"channel_ids"`
+	EmailAddress      types.String `tfsdk:"email_address"`
+	EmailKeywords     types.Object `tfsdk:"email_keywords"`
 	Paused            types.Bool   `tfsdk:"paused"`
 	Status            types.String `tfsdk:"status"`
 	PingURL           types.String `tfsdk:"ping_url"`
@@ -130,14 +136,40 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"alert_emails": schema.SetAttribute{
 				ElementType: types.StringType, Optional: true, Computed: true,
-				Default:             setdefault.StaticValue(emptySet(types.StringType)),
-				MarkdownDescription: "Email addresses that get alerts. Give plain addresses (`ops@example.com`). Leaving it out means none.",
+				Default: setdefault.StaticValue(emptySet(types.StringType)),
+				MarkdownDescription: "Email addresses that get alerts. Give plain addresses (`ops@example.com`). Leaving it out means none. " +
+					"An address gets alerts once someone has confirmed it, see `unconfirmed_emails`.",
+			},
+			"unconfirmed_emails": schema.SetAttribute{
+				ElementType: types.StringType, Computed: true,
+				MarkdownDescription: "Those of `alert_emails` that get no alerts yet, because nobody has confirmed them.",
 			},
 			"channel_ids": schema.SetAttribute{
 				ElementType: types.Int64Type, Optional: true, Computed: true,
 				Default: setdefault.StaticValue(emptySet(types.Int64Type)),
 				MarkdownDescription: "Ids of the Slack, Telegram, ntfy, Pushover and webhook channels that get alerts, e.g. `downbeat_channel.slack.id`. " +
 					"Terraform owns the whole list: leaving it out means no channels, so a channel ticked in the interface is removed on the next apply.",
+			},
+			"email_address": schema.StringAttribute{
+				Computed: true, Sensitive: true,
+				MarkdownDescription: "Where the check takes pings by email: each email to it is a ping. Anyone with it can ping, so it is sensitive. " +
+					"Null while Downbeat has ping by email switched off.",
+				// Not UseStateForUnknown: null in the state does not mean that
+				// the check has none now.
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseNonNullStateForUnknown()},
+			},
+			"email_keywords": schema.SingleNestedAttribute{
+				Optional: true, Computed: true,
+				MarkdownDescription: "Words that sort the emails to `email_address` by their subject; upper and lower case are the same. " +
+					"With no keywords at all, every email is a success. " +
+					"Left out, a new check gets none and an existing one keeps what it has, also what was set in the interface. " +
+					"Once given, Terraform owns all three lists: one that is left out is empty, and `{}` removes every keyword.",
+				PlanModifiers: []planmodifier.Object{objectplanmodifier.UseNonNullStateForUnknown()},
+				Attributes: map[string]schema.Attribute{
+					"success": keywordsAttribute("A subject with one of these is a success."),
+					"fail":    keywordsAttribute("A subject with one of these is a failure. Checked first."),
+					"start":   keywordsAttribute("A subject with one of these starts a run."),
+				},
 			},
 			"paused": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -163,6 +195,48 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	}
 }
 
+func keywordsAttribute(desc string) schema.SetAttribute {
+	return schema.SetAttribute{
+		// Computed only so that Terraform keeps the keywords in the state when
+		// the configuration leaves email_keywords out altogether.
+		ElementType: types.StringType, Optional: true, Computed: true,
+		MarkdownDescription: desc + " At most 10.",
+		PlanModifiers:       []planmodifier.Set{leftOutIsNone{}},
+		Validators: []validator.Set{
+			setvalidator.SizeAtMost(10),
+			setvalidator.ValueStringsAre(trimmed()),
+		},
+	}
+}
+
+// leftOutIsNone plans no keywords for a list that is left out of
+// email_keywords, rather than those the check has.
+type leftOutIsNone struct{}
+
+func (leftOutIsNone) Description(context.Context) string {
+	return "Left out of email_keywords, the list is empty."
+}
+
+func (m leftOutIsNone) MarkdownDescription(ctx context.Context) string { return m.Description(ctx) }
+
+func (leftOutIsNone) PlanModifySet(ctx context.Context, req planmodifier.SetRequest, resp *planmodifier.SetResponse) {
+	var keywords types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, req.Path.ParentPath(), &keywords)...)
+	if !resp.Diagnostics.HasError() && !keywords.IsNull() && req.ConfigValue.IsNull() {
+		resp.PlanValue = types.SetNull(types.StringType)
+	}
+}
+
+// ModifyPlan makes what Downbeat works out unknown when the check changes. The
+// framework does that too, but before leftOutIsNone finds its change.
+func (r *checkResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.Plan.Raw.Equal(req.State.Raw) {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), types.StringUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("unconfirmed_emails"), types.SetUnknown(types.StringType))...)
+}
+
 func (r *checkResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = resourceClient(req, resp)
 }
@@ -184,7 +258,13 @@ func (m *checkModel) fromAPI(ctx context.Context, c client.Check, diags *diag.Di
 	m.HeartbeatSeconds = types.Int64Value(c.HeartbeatSeconds)
 	m.Assertions = assertionList(c.Assertions, diags)
 	m.AlertEmails = stringSet(ctx, c.AlertEmails, diags)
+	m.UnconfirmedEmails = stringSet(ctx, c.UnconfirmedEmails, diags)
 	m.ChannelIDs = int64Set(ctx, c.ChannelIDs, diags)
+	m.EmailAddress = types.StringNull()
+	if c.EmailAddress != "" {
+		m.EmailAddress = types.StringValue(c.EmailAddress)
+	}
+	m.EmailKeywords = keywordsObject(ctx, m.EmailKeywords, c.EmailKeywords, diags)
 	m.Paused = types.BoolValue(c.Status == "paused")
 	m.Status = types.StringValue(c.Status)
 	m.PingURL = types.StringValue(c.PingURL)
@@ -226,6 +306,43 @@ func (m checkModel) assertions(ctx context.Context, diags *diag.Diagnostics) []c
 	return out
 }
 
+var keywordsAttrTypes = map[string]attr.Type{
+	"success": types.SetType{ElemType: types.StringType},
+	"fail":    types.SetType{ElemType: types.StringType},
+	"start":   types.SetType{ElemType: types.StringType},
+}
+
+// keywordsObject is the API's keywords for the state. The API answers an
+// empty list whether a configuration says [] or leaves the list out, so an
+// empty one stays what it was in had: [] or null.
+func keywordsObject(ctx context.Context, had types.Object, k client.EmailKeywords, diags *diag.Diagnostics) types.Object {
+	vals := map[string]attr.Value{}
+	for name, words := range map[string][]string{"success": k.Success, "fail": k.Fail, "start": k.Start} {
+		vals[name] = types.SetNull(types.StringType)
+		if old, ok := had.Attributes()[name]; len(words) > 0 || ok && !old.IsNull() {
+			vals[name] = stringSet(ctx, words, diags)
+		}
+	}
+	obj, d := types.ObjectValue(keywordsAttrTypes, vals)
+	diags.Append(d...)
+	return obj
+}
+
+// emailKeywords is what to send, or nil to leave the keywords alone.
+func (m checkModel) emailKeywords(ctx context.Context, diags *diag.Diagnostics) *client.EmailKeywords {
+	if m.EmailKeywords.IsNull() || m.EmailKeywords.IsUnknown() {
+		return nil
+	}
+	list := func(name string) []string {
+		out := []string{}
+		if s, ok := m.EmailKeywords.Attributes()[name].(types.Set); ok && !s.IsNull() {
+			diags.Append(s.ElementsAs(ctx, &out, false)...)
+		}
+		return out
+	}
+	return &client.EmailKeywords{Success: list("success"), Fail: list("fail"), Start: list("start")}
+}
+
 func (m checkModel) lists(ctx context.Context, diags *diag.Diagnostics) (emails []string, channels []int64) {
 	emails, channels = []string{}, []int64{}
 	if !m.AlertEmails.IsNull() && !m.AlertEmails.IsUnknown() {
@@ -244,6 +361,7 @@ func (r *checkResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 	emails, channels := plan.lists(ctx, &resp.Diagnostics)
+	keywords := plan.emailKeywords(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -259,6 +377,7 @@ func (r *checkResource) Create(ctx context.Context, req resource.CreateRequest, 
 		Assertions:        plan.assertions(ctx, &resp.Diagnostics),
 		AlertEmails:       emails,
 		ChannelIDs:        channels,
+		EmailKeywords:     keywords,
 	}
 	c, err := r.client.CreateCheck(ctx, in)
 	if err != nil {
@@ -338,8 +457,12 @@ func (r *checkResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		patch.Assertions, changed = &as, true
 	}
 	emails, channels := plan.lists(ctx, &resp.Diagnostics)
+	keywords := plan.emailKeywords(ctx, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+	if keywords != nil && !plan.EmailKeywords.Equal(state.EmailKeywords) {
+		patch.EmailKeywords, changed = keywords, true
 	}
 	if !plan.AlertEmails.Equal(state.AlertEmails) {
 		patch.AlertEmails, changed = &emails, true
