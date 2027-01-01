@@ -40,7 +40,7 @@ func (p *downbeatProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manage [Downbeat](https://downbeat.sh) checks, alert channels, maintenance windows, status pages, people and service accounts as code. " +
 			"Authenticate with an API key of a service account (Settings → Service accounts). " +
-			"Managing checks, channels, maintenance windows and status pages needs an `editor` key; people, service accounts and API keys need `admin`. " +
+			"Managing checks, channels, maintenance windows and status pages needs an `editor` key; people, service accounts, API keys and the account's name need `admin`. " +
 			"The plan and payments can only be changed in the interface.",
 		Attributes: map[string]schema.Attribute{
 			"base_url": schema.StringAttribute{
@@ -96,6 +96,7 @@ func (p *downbeatProvider) Resources(context.Context) []func() resource.Resource
 		newStatusPageResource,
 		newMemberResource,
 		newAlertEmailResource,
+		newAccountResource,
 	}
 }
 
