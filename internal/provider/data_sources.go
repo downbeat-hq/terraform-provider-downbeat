@@ -65,7 +65,19 @@ func (d *checkDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 				}},
 			},
 			"alert_emails": schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "Addresses that get alerts."},
-			"channel_ids":  schema.SetAttribute{ElementType: types.Int64Type, Computed: true, MarkdownDescription: "Channels that get alerts."},
+			"unconfirmed_emails": schema.SetAttribute{ElementType: types.StringType, Computed: true,
+				MarkdownDescription: "Those of `alert_emails` that get no alerts yet, because nobody has confirmed them."},
+			"channel_ids": schema.SetAttribute{ElementType: types.Int64Type, Computed: true, MarkdownDescription: "Channels that get alerts."},
+			"email_address": schema.StringAttribute{Computed: true, Sensitive: true,
+				MarkdownDescription: "Where the check takes pings by email. Null while Downbeat has ping by email switched off."},
+			"email_keywords": schema.SingleNestedAttribute{
+				Computed: true, MarkdownDescription: "Words that sort the emails to `email_address` by their subject. With none, every email is a success.",
+				Attributes: map[string]schema.Attribute{
+					"success": schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "A subject with one of these is a success."},
+					"fail":    schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "A subject with one of these is a failure. Checked first."},
+					"start":   schema.SetAttribute{ElementType: types.StringType, Computed: true, MarkdownDescription: "A subject with one of these starts a run."},
+				},
+			},
 			"paused":       schema.BoolAttribute{Computed: true, MarkdownDescription: "Whether the check is paused."},
 			"status":       computed("`new`, `up`, `running`, `down` or `paused`. New values can be added."),
 			"ping_url":     schema.StringAttribute{Computed: true, Sensitive: true, MarkdownDescription: "Where the job pings."},
@@ -125,6 +137,8 @@ func (d *checkDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 		}
 		c = found[0]
 	}
+	none := emptySet(types.StringType) // for keywordsObject: empty lists, not null
+	cfg.EmailKeywords = types.ObjectValueMust(keywordsAttrTypes, map[string]attrValue{"success": none, "fail": none, "start": none})
 	cfg.fromAPI(ctx, c, &resp.Diagnostics)
 	cfg.LastPingAt = timePtrString(c.LastPingAt)
 	cfg.RunStartedAt = timePtrString(c.RunStartedAt)

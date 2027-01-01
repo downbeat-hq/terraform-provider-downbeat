@@ -2,10 +2,14 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -525,4 +529,235 @@ func TestAccChannelInvalid(t *testing.T) {
 			}},
 		})
 	}
+}
+
+func TestAccStatusPage(t *testing.T) {
+	slug := strings.ToLower(acctest.RandomWithPrefix("tf-acc"))
+	cfg := func(slug, extra string) string {
+		return fmt.Sprintf(`
+resource "downbeat_check" "a" {
+  name             = "%[1]s a"
+  interval_seconds = 3600
+}
+
+resource "downbeat_check" "b" {
+  name             = "%[1]s b"
+  interval_seconds = 3600
+}
+
+resource "downbeat_status_page" "p" {
+  slug  = %[1]q
+  title = "Acme – jobs"
+  %[2]s
+}`, slug, extra)
+	}
+	const ab = `
+  description = "Nightly exports."
+  checks = [
+    { check_id = downbeat_check.a.id, label = "Invoices" },
+    { check_id = downbeat_check.b.id },
+  ]`
+	const ba = `
+  checks = [
+    { check_id = downbeat_check.b.id },
+    { check_id = downbeat_check.a.id, label = "Bills" },
+  ]`
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(slug, ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr("downbeat_status_page.p", "id", regexp.MustCompile(`^sp_`)),
+					resource.TestMatchResourceAttr("downbeat_status_page.p", "url", regexp.MustCompile(`^https?://.+/status/`+slug+`$`)),
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "description", ""),
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "checks.#", "0"),
+				),
+			},
+			{
+				Config: cfg(slug, ab),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "description", "Nightly exports."),
+					resource.TestCheckResourceAttrPair("downbeat_status_page.p", "checks.0.check_id", "downbeat_check.a", "id"),
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "checks.0.label", "Invoices"),
+					resource.TestCheckResourceAttrPair("downbeat_status_page.p", "checks.1.check_id", "downbeat_check.b", "id"),
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "checks.1.label", ""),
+				),
+			},
+			{
+				ResourceName:      "downbeat_status_page.p",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// Another order, label and address, in place.
+				Config: cfg(slug+"-2", ba),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("downbeat_status_page.p", plancheck.ResourceActionUpdate)}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr("downbeat_status_page.p", "url", regexp.MustCompile(`/status/`+slug+`-2$`)),
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "description", ""),
+					resource.TestCheckResourceAttrPair("downbeat_status_page.p", "checks.0.check_id", "downbeat_check.b", "id"),
+					resource.TestCheckResourceAttr("downbeat_status_page.p", "checks.1.label", "Bills"),
+				),
+			},
+			{
+				Config: cfg(slug+"-2", `checks = [{ check_id = downbeat_check.a.id }, { check_id = downbeat_check.a.id, label = "again" }]`),
+				// The API says why.
+				ExpectError: regexp.MustCompile(`listed\s+twice`),
+			},
+		},
+	})
+}
+
+func TestAccCheckEmail(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc")
+	cfg := func(extra string) string {
+		return fmt.Sprintf(`
+resource "downbeat_check" "c" {
+  name             = %q
+  interval_seconds = 3600
+  alert_emails     = ["tf-acc@example.com"]
+  %s
+}
+
+data "downbeat_check" "c" {
+  id = downbeat_check.c.id
+}`, name, extra)
+	}
+	var id string
+	// outside sets the keywords as someone in the interface would.
+	outside := func(k client.EmailKeywords) func() {
+		return func() {
+			c := client.New(os.Getenv("DOWNBEAT_BASE_URL"), os.Getenv("DOWNBEAT_API_KEY"), "test")
+			if _, err := c.UpdateCheck(context.Background(), id, client.CheckPatch{EmailKeywords: &k}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	planned := func(a plancheck.ResourceActionType) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("downbeat_check.c", a)}}
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { preCheck(t) },
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: cfg(""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					// Nobody has confirmed the address.
+					resource.TestCheckTypeSetElemAttr("downbeat_check.c", "unconfirmed_emails.*", "tf-acc@example.com"),
+					resource.TestCheckNoResourceAttr("downbeat_check.c", "email_keywords.fail"),
+					resource.TestCheckResourceAttr("data.downbeat_check.c", "email_keywords.fail.#", "0"),
+					func(s *terraform.State) error {
+						c := s.RootModule().Resources["downbeat_check.c"].Primary
+						id = c.ID
+						// Only where ping by email is on.
+						if a, ok := c.Attributes["email_address"]; ok && !strings.Contains(a, "@") {
+							return fmt.Errorf("email_address = %q", a)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// Not in the configuration: what the interface set stays.
+				PreConfig:        outside(client.EmailKeywords{Success: []string{"ok"}, Fail: []string{}, Start: []string{}}),
+				Config:           cfg(""),
+				ConfigPlanChecks: planned(plancheck.ResourceActionNoop),
+				Check:            resource.TestCheckTypeSetElemAttr("downbeat_check.c", "email_keywords.success.*", "ok"),
+			},
+			{
+				Config:           cfg(`email_keywords = { fail = ["failed", "error"], start = ["started"] }`),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("downbeat_check.c", "email_keywords.success"),
+					resource.TestCheckResourceAttr("downbeat_check.c", "email_keywords.fail.#", "2"),
+					resource.TestCheckTypeSetElemAttr("data.downbeat_check.c", "email_keywords.start.*", "started"),
+				),
+			},
+			{
+				ResourceName:            "downbeat_check.c",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"status"},
+			},
+			{
+				// In the configuration: a change in the interface is put back.
+				PreConfig:        outside(client.EmailKeywords{Success: []string{"ok"}, Fail: []string{}, Start: []string{}}),
+				Config:           cfg(`email_keywords = { fail = ["failed"] }`),
+				ConfigPlanChecks: planned(plancheck.ResourceActionUpdate),
+				Check:            resource.TestCheckResourceAttr("data.downbeat_check.c", "email_keywords.success.#", "0"),
+			},
+			{
+				Config: cfg(`email_keywords = {}`),
+				Check:  resource.TestCheckResourceAttr("data.downbeat_check.c", "email_keywords.fail.#", "0"),
+			},
+		},
+	})
+}
+
+func TestAccCluster(t *testing.T) {
+	name := strings.ToLower(acctest.RandomWithPrefix("tf-acc"))
+	// call is for what only the Kubernetes agent does.
+	call := func(method, path, body string) (out struct{ Cluster struct{ ID string } }) {
+		req, err := http.NewRequest(method, strings.TrimRight(os.Getenv("DOWNBEAT_BASE_URL"), "/")+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+os.Getenv("DOWNBEAT_API_KEY"))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		if res.StatusCode >= 300 {
+			t.Fatalf("%s %s: %d %s", method, path, res.StatusCode, b)
+		}
+		if len(b) > 0 {
+			if err := json.Unmarshal(b, &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck: func() {
+			preCheck(t)
+			id := call("POST", "/api/v1/agent/sync", `{"cluster":"`+name+`","agent_version":"0.0.1","namespaces":["tf-acc"],"cronjobs":[
+				{"namespace":"tf-acc","name":"good","schedule":"0 3 * * *"},{"namespace":"tf-acc","name":"odd","schedule":"never"}]}`).Cluster.ID
+			t.Cleanup(func() { call("DELETE", "/api/v1/clusters/"+id, "") })
+		},
+		ProtoV6ProviderFactories: protoV6Factories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+data "downbeat_cluster" "by_name" {
+  name = %q
+}
+
+data "downbeat_cluster" "by_id" {
+  id = data.downbeat_cluster.by_name.id
+}`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "name", name),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "agent_version", "0.0.1"),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "checks", "1"),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "agents.#", "1"),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "agents.0.namespaces.0", "tf-acc"),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "agents.0.state", "reporting"),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "agents.0.skipped_count", "1"),
+					resource.TestCheckResourceAttr("data.downbeat_cluster.by_id", "agents.0.skipped.0.name", "odd"),
+					resource.TestCheckResourceAttrSet("data.downbeat_cluster.by_id", "agents.0.skipped.0.reason"),
+				),
+			},
+			{
+				Config:      `data "downbeat_cluster" "x" { name = "tf-acc-no-such-cluster" }`,
+				ExpectError: regexp.MustCompile(`No cluster is named`),
+			},
+		},
+	})
 }

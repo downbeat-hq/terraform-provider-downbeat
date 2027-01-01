@@ -38,6 +38,8 @@ output "invoice_check_status" {
 - `channel_ids` (Set of Number) Channels that get alerts.
 - `created_at` (String) When the check was made (RFC 3339).
 - `cron` (String) Cron expression, for cron checks.
+- `email_address` (String, Sensitive) Where the check takes pings by email. Null while Downbeat has ping by email switched off.
+- `email_keywords` (Attributes) Words that sort the emails to `email_address` by their subject. With none, every email is a success. (see [below for nested schema](#nestedatt--email_keywords))
 - `grace_seconds` (Number) Grace period in seconds.
 - `heartbeat_seconds` (Number) Longest a run may go without a ping; 0 for off.
 - `interval_seconds` (Number) Expected seconds between pings, for interval checks.
@@ -50,6 +52,7 @@ output "invoice_check_status" {
 - `run_started_at` (String) When the run in progress started (RFC 3339); null when none is. With status `down`, the job is running again and the check comes back up if that run succeeds.
 - `status` (String) `new`, `up`, `running`, `down` or `paused`. New values can be added.
 - `time_zone` (String) IANA time zone of the cron expression.
+- `unconfirmed_emails` (Set of String) Those of `alert_emails` that get no alerts yet, because nobody has confirmed them.
 
 <a id="nestedatt--assertions"></a>
 ### Nested Schema for `assertions`
@@ -59,6 +62,16 @@ Read-Only:
 - `metric` (String) The value's name, or `duration`.
 - `op` (String) `<`, `<=`, `>`, `>=`, `==` or `!=`.
 - `value` (Number) The number to compare with.
+
+
+<a id="nestedatt--email_keywords"></a>
+### Nested Schema for `email_keywords`
+
+Read-Only:
+
+- `fail` (Set of String) A subject with one of these is a failure. Checked first.
+- `start` (Set of String) A subject with one of these starts a run.
+- `success` (Set of String) A subject with one of these is a success.
 
 
 <a id="nestedatt--kubernetes"></a>

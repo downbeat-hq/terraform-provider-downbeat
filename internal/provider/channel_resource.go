@@ -56,6 +56,8 @@ func (r *channelResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A Slack, webhook, ntfy or Pushover alert channel. Checks alert it when they list its id in `channel_ids`. Needs an `editor` key.\n\n" +
 			"Telegram chats are connected in the Downbeat interface, through the Downbeat bot; read them with the `downbeat_channel` data source.\n\n" +
+			"The API can add a new channel to every existing check at once (`all_checks`). That happens once, when the channel is made, so there is no such setting here: " +
+			"list the channel in `channel_ids` of the checks that use it.\n\n" +
 			"Webhooks get a JSON POST signed with `Downbeat-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of \"<t>.<body>\">` using `signing_secret`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{

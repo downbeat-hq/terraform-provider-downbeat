@@ -41,3 +41,15 @@ resource "downbeat_check" "etl" {
     { metric = "duration", op = "<", value = 7200 },
   ]
 }
+
+# A tool that can only send email: each email to the check's email_address is
+# a ping, and the keywords tell a failure by its subject. The address is null
+# while Downbeat has ping by email switched off.
+resource "downbeat_check" "nas" {
+  name             = "NAS backup"
+  interval_seconds = 86400
+  email_keywords = {
+    success = ["completed"]
+    fail    = ["failed", "error"]
+  }
+}

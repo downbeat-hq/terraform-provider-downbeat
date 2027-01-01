@@ -7,5 +7,6 @@ terraform {
 }
 
 # Reads DOWNBEAT_API_KEY from the environment. Use an editor key to manage
-# checks and channels, an admin key to manage service accounts and keys.
+# checks, channels, maintenance windows and status pages, an admin key to
+# manage people, service accounts and keys.
 provider "downbeat" {}
