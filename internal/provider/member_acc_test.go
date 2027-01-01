@@ -129,12 +129,17 @@ func makeRoom(t *testing.T, c *client.Client, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, i := range invites[:max(0, len(invites)-(maxInvites-n))] {
-		if reserved(i.Email) {
+	tooMany := len(invites) - (maxInvites - n)
+	for _, i := range invites {
+		if tooMany > 0 && reserved(i.Email) {
 			if err := c.CancelInvite(ctx, i.ID); err != nil {
 				t.Fatal(err)
 			}
+			tooMany--
 		}
+	}
+	if tooMany > 0 {
+		t.Fatalf("no room for %d invites: too many wait for addresses that may be real", n)
 	}
 }
 
@@ -150,6 +155,10 @@ func access(t *testing.T, c *client.Client, email string) person {
 
 func memberConfig(email, role string) string {
 	return fmt.Sprintf("resource \"downbeat_member\" \"m\" {\n  email = %q\n  role  = %q\n}", email, role)
+}
+
+func memberImport(id string) string {
+	return fmt.Sprintf("import {\n  to = downbeat_member.m\n  id = %q\n}\n", id)
 }
 
 func memberAction(a plancheck.ResourceActionType) resource.ConfigPlanChecks {
@@ -185,6 +194,12 @@ func TestAccMemberInvite(t *testing.T) {
 				),
 			},
 			{
+				// A second resource for the same person.
+				Config: memberConfig(email, "viewer") + "\n" +
+					strings.Replace(memberConfig(strings.ToLower(email), "admin"), `"m"`, `"again"`, 1),
+				ExpectError: regexp.MustCompile(`is\s+invited\s+already,\s+with\s+the\s+role\s+viewer`),
+			},
+			{
 				ResourceName:      "downbeat_member.m",
 				ImportState:       true,
 				ImportStateId:     email,
@@ -214,12 +229,25 @@ func TestAccMemberInvite(t *testing.T) {
 				ConfigPlanChecks: memberAction(plancheck.ResourceActionCreate),
 				Check:            resource.TestCheckResourceAttr("downbeat_member.m", "status", "invited"),
 			},
+			{
+				// One address gets 3 invites a day, so the API refuses this one
+				// after the one before it is cancelled.
+				Config:      memberConfig(email, "admin"),
+				ExpectError: regexp.MustCompile(`the\s+invite\s+with\s+the\s+old\s+role\s+is\s+cancelled`),
+			},
+			{
+				// Terraform knows that no invite waits.
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				RefreshPlanChecks: resource.RefreshPlanChecks{PostRefresh: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("downbeat_member.m", plancheck.ResourceActionCreate)}},
+			},
 		},
 	})
 }
 
 // Nobody can accept an invite here, so a member has to be there already.
-func TestAccMemberTakenOver(t *testing.T) {
+func TestAccMemberThereAlready(t *testing.T) {
 	c := onlyLocal(t)
 	members, err := c.ListMembers(context.Background())
 	if err != nil {
@@ -245,22 +273,27 @@ func TestAccMemberTakenOver(t *testing.T) {
 		},
 		Steps: []resource.TestStep{
 			{
-				Config: memberConfig(strings.ToUpper(m.Email), "viewer"),
+				Config:      memberConfig(m.Email, "editor"),
+				ExpectError: regexp.MustCompile(`is\s+a\s+member\s+already,\s+with\s+the\s+role\s+viewer`),
+			},
+			{
+				PreConfig: func() {
+					if got := access(t, c, m.Email).member; got == nil || got.Role != "viewer" {
+						t.Fatalf("after the refusal the API has %+v", got)
+					}
+				},
+				// Imported, in another case, and the plan shows the new role.
+				Config:           memberImport(strings.ToUpper(m.Email)) + memberConfig(m.Email, "editor"),
+				ConfigPlanChecks: memberAction(plancheck.ResourceActionUpdate),
 				Check: resource.ComposeAggregateTestCheckFunc(same,
 					resource.TestCheckResourceAttr("downbeat_member.m", "status", "active"),
 					resource.TestCheckNoResourceAttr("downbeat_member.m", "expires_at"),
-				),
-			},
-			{
-				// The same address, and another role.
-				Config:           memberConfig(m.Email, "editor"),
-				ConfigPlanChecks: memberAction(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(same, func(*terraform.State) error {
-					if got := access(t, c, m.Email).member; got == nil || got.Role != "editor" {
-						return fmt.Errorf("the API has %+v", got)
-					}
-					return nil
-				}),
+					func(*terraform.State) error {
+						if got := access(t, c, m.Email).member; got == nil || got.Role != "editor" {
+							return fmt.Errorf("the API has %+v", got)
+						}
+						return nil
+					}),
 			},
 			{
 				ResourceName:      "downbeat_member.m",
@@ -311,7 +344,7 @@ func TestAccMemberLastAdmin(t *testing.T) {
 			return nil
 		},
 		Steps: []resource.TestStep{
-			{Config: memberConfig(last.Email, "admin")},
+			{Config: memberImport(last.Email) + memberConfig(last.Email, "admin")},
 			{Config: memberConfig(last.Email, "editor"), ExpectError: only},
 			{Config: memberConfig(last.Email, "admin"), Destroy: true, ExpectError: only},
 			{

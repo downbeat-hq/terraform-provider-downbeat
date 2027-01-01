@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -48,10 +49,11 @@ func (r *memberResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "A person's access to the Downbeat account. Needs an `admin` key.\n\n" +
 			"Creating it invites the person: Downbeat emails them a link that works once, for 7 days, and they join when they open it and confirm. " +
-			"If the address belongs to a member already, or an invite to it waits, no email is sent: Terraform takes over what is there and sets the role.\n\n" +
-			"An invite that ran out, or was cancelled in the interface, is sent again on the next apply, and so is one to a member who was removed or left.\n\n" +
-			"~> **This acts on a real person's access.** Destroying the resource, or taking it out of the configuration, removes the member at once, also one who was there before Terraform, " +
-			"or cancels their invite. Taking over an admin with a lower `role` takes their admin rights away. To stop managing someone without removing them, " +
+			"If the address belongs to a member already, or an invite to it waits, creating it fails and changes nothing. " +
+			"Import that person first: the next plan then shows any change of their role before it happens.\n\n" +
+			"When an invite ran out or was cancelled in the interface, or the member was removed or left, the next apply invites the person again.\n\n" +
+			"~> **This acts on a real person's access.** Destroying the resource, or taking it out of the configuration, removes the member at once, also one who was there before Terraform and was imported, " +
+			"or cancels their invite. To stop managing someone without removing them, " +
 			"use a `removed` block with `destroy = false`, or `terraform state rm`.\n\n" +
 			"An account always has an admin: Downbeat refuses to remove the only one or to give them another role. Service accounts do not count.\n\n" +
 			"Downbeat limits invites: 20 may wait at a time, and it sends at most 20 invite emails a day for an account and 3 a day to one address.",
@@ -64,7 +66,7 @@ func (r *memberResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"email": schema.StringAttribute{
 				Required: true,
 				MarkdownDescription: "The person's address. Upper and lower case are the same. " +
-					"Another address is another person: changing it removes this one, or cancels their invite, and invites the other.",
+					"Another address is another person: changing it removes this one, or cancels their invite, and invites the other, who must not be a member or invited yet.",
 				Validators: []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$`), "must be a plain email address, e.g. sam@example.com")},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
 					func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
@@ -136,44 +138,80 @@ func (r *memberResource) findMember(ctx context.Context, email string) (person, 
 	return person{}, nil
 }
 
-// settleTries is how often ensure and Delete start again because the person
+// invite invites an address. existing is the member or invite that is there
+// already, and then nobody was invited.
+func (r *memberResource) invite(ctx context.Context, email, role string) (made, existing person, err error) {
+	i, err := r.client.CreateInvite(ctx, email, role)
+	if err == nil {
+		return person{invite: &i}, person{}, nil
+	}
+	// The API refuses both for a reason in words only, so look.
+	var apiErr *client.Error
+	if asAPIError(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity {
+		if p, findErr := r.find(ctx, email); findErr == nil && p != (person{}) {
+			return person{}, p, nil
+		}
+	}
+	return person{}, person{}, err
+}
+
+// settleTries is how often Update and Delete start again because the person
 // accepted, or someone changed their access, in the middle.
 const settleTries = 5
 
 var errUnsettled = errors.New("their access kept changing meanwhile; try again")
 
-// ensure gives the address the role, with an invite if it has no access yet.
-func (r *memberResource) ensure(ctx context.Context, email, role string) (person, error) {
+// setRole gives the address the role. An invite cannot change, so it is
+// cancelled and sent anew. After an error, p is what is there, as far as is
+// known, and gone says that the invite is gone and nothing took its place.
+func (r *memberResource) setRole(ctx context.Context, email, role string) (p person, gone bool, err error) {
 	cancelled := false
+	defer func() {
+		if err != nil && cancelled {
+			err = fmt.Errorf("the invite with the old role is cancelled; run apply again to give them the new one: %w", err)
+		}
+	}()
 	for range settleTries {
 		p, err := r.find(ctx, email)
 		if err != nil {
-			return p, err
+			return person{}, cancelled, err
 		}
 		switch {
 		case p.member != nil && p.member.Role == role, p.invite != nil && p.invite.Role == role:
-			return p, nil
+			return p, false, nil
 		case p.member != nil:
 			m, err := r.client.UpdateMember(ctx, p.member.ID, role)
-			if client.IsNotFound(err) {
-				continue
+			if err == nil {
+				return person{member: &m}, false, nil
 			}
-			return person{member: &m}, err
+			if !client.IsNotFound(err) {
+				return p, false, err
+			}
 		case p.invite != nil:
 			err := r.client.CancelInvite(ctx, p.invite.ID)
 			if err != nil && !client.IsNotFound(err) {
-				return p, err
+				return p, false, err
 			}
 			cancelled = cancelled || err == nil
 		default:
-			i, err := r.client.CreateInvite(ctx, email, role)
-			if err != nil && cancelled {
-				err = fmt.Errorf("the invite with the old role is cancelled, but the new one was not sent; the next apply tries again: %w", err)
+			made, existing, err := r.invite(ctx, email, role)
+			if err != nil {
+				return person{}, true, err
 			}
-			return person{invite: &i}, err
+			if existing == (person{}) {
+				return made, false, nil
+			}
+			// Someone else was faster: look again.
 		}
 	}
-	return person{}, errUnsettled
+	return person{}, cancelled, errUnsettled
+}
+
+func (p person) describe() string {
+	if p.member != nil {
+		return "is a member already, with the role " + p.member.Role
+	}
+	return "is invited already, with the role " + p.invite.Role
 }
 
 // fill sets everything but the address, which stays as it was written.
@@ -197,12 +235,24 @@ func (r *memberResource) Create(ctx context.Context, req resource.CreateRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.ensure(ctx, plan.Email.ValueString(), plan.Role.ValueString())
+	email := plan.Email.ValueString()
+	existing, err := r.find(ctx, email)
+	var made person
+	if err == nil && existing == (person{}) {
+		made, existing, err = r.invite(ctx, email, plan.Role.ValueString())
+	}
 	if err != nil {
-		apiError(&resp.Diagnostics, "add "+plan.Email.ValueString(), err)
+		apiError(&resp.Diagnostics, "invite "+email, err)
 		return
 	}
-	plan.fill(p)
+	if existing != (person{}) {
+		resp.Diagnostics.AddAttributeError(path.Root("email"), email+" "+existing.describe(),
+			fmt.Sprintf("Nothing was changed. To manage their access here, import it first:\n\n"+
+				"  terraform import downbeat_member.<name> %[1]s\n\n"+
+				"or add an import block with id = %[1]q. The next plan shows what would change, such as their role.", email))
+		return
+	}
+	plan.fill(made)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -226,14 +276,25 @@ func (r *memberResource) Read(ctx context.Context, req resource.ReadRequest, res
 }
 
 func (r *memberResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan memberModel
+	var plan, state memberModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	p, err := r.ensure(ctx, plan.Email.ValueString(), plan.Role.ValueString())
+	p, gone, err := r.setRole(ctx, plan.Email.ValueString(), plan.Role.ValueString())
 	if err != nil {
 		apiError(&resp.Diagnostics, "change the role of "+plan.Email.ValueString(), err)
+		switch {
+		case gone:
+			// Terraform ignores a removal by an update that fails, and keeps
+			// the old state. So the state says that there is no invite, and
+			// the next refresh removes the resource.
+			state.ID, state.Status, state.ExpiresAt = types.StringNull(), types.StringNull(), types.StringNull()
+		case p != (person{}):
+			state.fill(p)
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 		return
 	}
 	plan.fill(p)

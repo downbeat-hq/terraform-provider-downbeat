@@ -18,11 +18,15 @@ type fakePeople struct {
 	invites []client.Invite
 	made    int
 	refuse  string   // why the next invite is refused
+	down    bool     // refuses every request
 	writes  []string // what it was told to change
 
 	// What the person does meanwhile: accept after the list of members was
 	// read, or just before their invite is cancelled.
 	acceptAfterMembers, acceptBeforeCancel bool
+
+	// What others do just before an invite is made, and after one is cancelled.
+	beforeInvite, afterCancel func()
 }
 
 func (f *fakePeople) accept(email string) {
@@ -39,6 +43,10 @@ func (f *fakePeople) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, why string) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": why})
+	}
+	if f.down {
+		refuse(http.StatusForbidden, "not now")
+		return
 	}
 	var in struct{ Email, Role string }
 	_ = json.NewDecoder(r.Body).Decode(&in)
@@ -66,6 +74,10 @@ func (f *fakePeople) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET invites":
 		_ = json.NewEncoder(w).Encode(map[string]any{"invites": f.invites})
 	case "POST invites":
+		if f.beforeInvite != nil {
+			f.beforeInvite()
+			f.beforeInvite = nil
+		}
 		email := strings.ToLower(in.Email)
 		switch {
 		case f.refuse != "":
@@ -96,6 +108,10 @@ func (f *fakePeople) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.invites = slices.Delete(f.invites, i, i+1)
+		if f.afterCancel != nil {
+			f.afterCancel()
+			f.afterCancel = nil
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "PATCH members":
 		if member < 0 {
@@ -172,36 +188,78 @@ func TestMemberInvitedThenActive(t *testing.T) {
 	}
 }
 
-func TestMemberTakenOver(t *testing.T) {
-	api := withSam("viewer")
-	tf := newResourceTF(t, "downbeat_member", api)
-	tf.apply(sam("viewer"))
-	api.sent(t, "same role")
-	tf.want("same role", map[string]any{"id": "mem_sam", "status": "active"})
+// Creating takes over nobody: who is there already has to be imported, and
+// then the plan shows the change of their role.
+func TestMemberThereAlready(t *testing.T) {
+	member := client.Member{ID: "mem_sam", Email: "sam@example.com", Role: "admin"}
+	invite := client.Invite{ID: "inv_old", Email: "sam@example.com", Role: "admin"}
+	for _, tc := range []struct {
+		what   string
+		is     string
+		add    func(*fakePeople)
+		id     string
+		status string
+		change []string
+	}{
+		{"a member", "sam@example.com is a member already, with the role admin", func(f *fakePeople) { f.members = append(f.members, member) },
+			"mem_sam", "active", []string{"PATCH members/mem_sam viewer"}},
+		{"an invite", "sam@example.com is invited already, with the role admin", func(f *fakePeople) { f.invites = append(f.invites, invite) },
+			"inv_old", "invited", []string{"DELETE invites/inv_old", "POST invites sam@example.com viewer"}},
+	} {
+		for _, meanwhile := range []bool{false, true} {
+			for _, role := range []string{"admin", "viewer"} {
+				what := fmt.Sprintf("%s, %s, meanwhile %v", tc.what, role, meanwhile)
+				api := &fakePeople{members: []client.Member{{ID: "mem_owner", Email: "owner@example.com", Role: "admin"}}}
+				var tried []string
+				if meanwhile {
+					api.beforeInvite = func() { tc.add(api) }
+					tried = []string{"POST invites sam@example.com " + role} // which the API refuses
+				} else {
+					tc.add(api)
+				}
+				tf := newResourceTF(t, "downbeat_member", api)
+				_, problem := tf.try(sam(role))
+				if !strings.Contains(problem, tc.is) || !strings.Contains(problem, "terraform import downbeat_member.<name> sam@example.com") {
+					t.Fatalf("%s: %q", what, problem)
+				}
+				api.sent(t, what, tried...)
+				if !tf.state.IsNull() {
+					t.Fatalf("%s: in the state: %s", what, tf.state)
+				}
 
-	tf = newResourceTF(t, "downbeat_member", api)
-	tf.apply(sam("admin"))
-	api.sent(t, "another role", "PATCH members/mem_sam admin")
+				if p := tf.importID("sam@example.com"); p != "" {
+					t.Fatal(p)
+				}
+				tf.want(what, map[string]any{"id": tc.id, "status": tc.status, "role": "admin"})
+				tf.apply(sam("viewer"))
+				api.sent(t, what+", imported", tc.change...)
+			}
+		}
+	}
 }
 
-func TestMemberWaitingInviteTakenOver(t *testing.T) {
-	api := &fakePeople{invites: []client.Invite{{ID: "inv_old", Email: "sam@example.com", Role: "viewer"}}}
+// A 422 for any other reason stays as the API says it.
+func TestMemberInviteRefused(t *testing.T) {
+	api := &fakePeople{refuse: "20 invites wait already"}
 	tf := newResourceTF(t, "downbeat_member", api)
-	tf.apply(sam("viewer"))
-	api.sent(t, "same role")
-	tf.want("same role", map[string]any{"id": "inv_old", "status": "invited"})
-
-	tf = newResourceTF(t, "downbeat_member", api)
-	tf.apply(sam("editor"))
-	api.sent(t, "another role", "DELETE invites/inv_old", "POST invites sam@example.com editor")
+	if _, p := tf.try(sam("viewer")); !strings.Contains(p, "20 invites wait already") || strings.Contains(p, "import") {
+		t.Fatal(p)
+	}
+	if !tf.state.IsNull() {
+		t.Fatalf("in the state: %s", tf.state)
+	}
 }
 
 func TestMemberAddressCase(t *testing.T) {
 	api := withSam("viewer")
 	tf := newResourceTF(t, "downbeat_member", api)
 	written := map[string]any{"email": "Sam@Example.com", "role": "viewer"}
-	tf.apply(written)
-	tf.refresh()
+	if _, p := tf.try(written); !strings.Contains(p, "is a member already") {
+		t.Fatalf("created in another case: %q", p)
+	}
+	if p := tf.importID("Sam@Example.com"); p != "" {
+		t.Fatal(p)
+	}
 	tf.want("as written", map[string]any{"id": "mem_sam", "email": "Sam@Example.com"})
 	if tf.apply(written) {
 		t.Fatal("case alone is not an empty plan")
@@ -223,19 +281,69 @@ func TestMemberInviteRoleChange(t *testing.T) {
 	api.sent(t, "role", "POST invites sam@example.com viewer", "DELETE invites/inv_1", "POST invites sam@example.com editor")
 	tf.want("role", map[string]any{"id": "inv_2", "status": "invited", "role": "editor", "expires_at": "2027-01-03T00:00:00Z"})
 
-	// The new invite is refused: the state must not claim that one waits.
-	api.refuse = "this address has been sent the most invites allowed for a day. Try again tomorrow"
-	_, problem := tf.try(sam("admin"))
-	if !strings.Contains(problem, "the most invites allowed for a day") || !strings.Contains(problem, "the next apply tries again") {
-		t.Fatalf("refused: %s", problem)
+}
+
+// The old invite is cancelled, and then something fails: the state must not
+// claim, even before the next refresh, that an invite waits.
+func TestMemberInviteCancelledThenFails(t *testing.T) {
+	const old = "the invite with the old role is cancelled"
+	for _, tc := range []struct {
+		what  string
+		fails func(*fakePeople)
+		why   string
+	}{
+		{"the new invite is refused", func(f *fakePeople) { f.refuse = "this address has been sent the most invites allowed for a day" }, "the most invites allowed for a day"},
+		{"looking them up fails", func(f *fakePeople) { f.afterCancel = func() { f.down = true } }, "not now"},
+	} {
+		for _, refresh := range []bool{true, false} {
+			api := &fakePeople{}
+			tf := newResourceTF(t, "downbeat_member", api)
+			tf.apply(sam("viewer"))
+			tc.fails(api)
+			_, problem := tf.try(sam("admin"))
+			if !strings.Contains(problem, old) || !strings.Contains(problem, tc.why) {
+				t.Fatalf("%s: %q", tc.what, problem)
+			}
+			tf.want(tc.what, map[string]any{"id": nil, "status": nil, "expires_at": nil})
+			if len(api.invites) != 0 {
+				t.Fatalf("%s: invites %v", tc.what, api.invites)
+			}
+
+			api.writes, api.down = nil, false
+			if refresh {
+				tf.refresh()
+				if !tf.state.IsNull() {
+					t.Fatalf("%s: still in the state after a refresh: %s", tc.what, tf.state)
+				}
+			}
+			tf.apply(sam("admin"))
+			api.sent(t, tc.what+", next apply", "POST invites sam@example.com admin")
+			tf.want(tc.what+", next apply", map[string]any{"id": "inv_2", "status": "invited", "role": "admin"})
+		}
 	}
-	api.writes = nil
-	tf.refresh()
-	if !tf.state.IsNull() {
-		t.Fatalf("still in the state: %s", tf.state)
+
+	// Nothing was cancelled: the invite stays in the state.
+	api := &fakePeople{}
+	tf := newResourceTF(t, "downbeat_member", api)
+	tf.apply(sam("viewer"))
+	api.down = true
+	if _, p := tf.try(sam("admin")); strings.Contains(p, old) || !strings.Contains(p, "not now") {
+		t.Fatalf("down from the start: %q", p)
+	}
+	tf.want("down from the start", map[string]any{"id": "inv_1", "status": "invited", "role": "viewer"})
+
+	// Someone invites them anew after the cancelling: that one is changed too.
+	api = &fakePeople{}
+	tf = newResourceTF(t, "downbeat_member", api)
+	tf.apply(sam("viewer"))
+	api.beforeInvite = func() {
+		api.invites = append(api.invites, client.Invite{ID: "inv_other", Email: "sam@example.com", Role: "viewer"})
 	}
 	tf.apply(sam("admin"))
-	api.sent(t, "next apply", "POST invites sam@example.com admin")
+	tf.want("someone was faster", map[string]any{"id": "inv_2", "role": "admin"})
+	if len(api.invites) != 1 {
+		t.Fatalf("invites %v", api.invites)
+	}
 }
 
 func TestMemberInviteEnded(t *testing.T) {
@@ -276,6 +384,17 @@ func TestMemberAcceptsMeanwhile(t *testing.T) {
 	api.sent(t, "role", "DELETE invites/inv_1", "PATCH members/mem_1 editor")
 	tf.want("role", map[string]any{"id": "mem_1", "status": "active", "role": "editor"})
 
+	// As the only admin, so that the API refuses the new role: the state has
+	// the member, not the invite that is gone.
+	api = &fakePeople{}
+	tf = newResourceTF(t, "downbeat_member", api)
+	tf.apply(sam("admin"))
+	api.acceptBeforeCancel = true
+	if _, p := tf.try(sam("viewer")); !strings.Contains(p, "this is the only admin of the account") || strings.Contains(p, "is cancelled") {
+		t.Fatalf("role refused: %q", p)
+	}
+	tf.want("role refused", map[string]any{"id": "mem_1", "status": "active", "role": "admin", "expires_at": nil})
+
 	api, tf = invited()
 	api.acceptBeforeCancel = true
 	if p := tf.destroy(); p != "" {
@@ -301,7 +420,9 @@ func TestMemberDestroyCancelsInvite(t *testing.T) {
 func TestMemberLastAdmin(t *testing.T) {
 	api := &fakePeople{members: []client.Member{{ID: "mem_sam", Email: "sam@example.com", Role: "admin"}}}
 	tf := newResourceTF(t, "downbeat_member", api)
-	tf.apply(sam("admin"))
+	if p := tf.importID("sam@example.com"); p != "" {
+		t.Fatal(p)
+	}
 	if _, p := tf.try(sam("viewer")); !strings.Contains(p, "this is the only admin of the account") {
 		t.Fatalf("role: %q", p)
 	}

@@ -4,9 +4,9 @@ page_title: "downbeat_member Resource - downbeat"
 subcategory: ""
 description: |-
   A person's access to the Downbeat account. Needs an admin key.
-  Creating it invites the person: Downbeat emails them a link that works once, for 7 days, and they join when they open it and confirm. If the address belongs to a member already, or an invite to it waits, no email is sent: Terraform takes over what is there and sets the role.
-  An invite that ran out, or was cancelled in the interface, is sent again on the next apply, and so is one to a member who was removed or left.
-  ~> This acts on a real person's access. Destroying the resource, or taking it out of the configuration, removes the member at once, also one who was there before Terraform, or cancels their invite. Taking over an admin with a lower role takes their admin rights away. To stop managing someone without removing them, use a removed block with destroy = false, or terraform state rm.
+  Creating it invites the person: Downbeat emails them a link that works once, for 7 days, and they join when they open it and confirm. If the address belongs to a member already, or an invite to it waits, creating it fails and changes nothing. Import that person first: the next plan then shows any change of their role before it happens.
+  When an invite ran out or was cancelled in the interface, or the member was removed or left, the next apply invites the person again.
+  ~> This acts on a real person's access. Destroying the resource, or taking it out of the configuration, removes the member at once, also one who was there before Terraform and was imported, or cancels their invite. To stop managing someone without removing them, use a removed block with destroy = false, or terraform state rm.
   An account always has an admin: Downbeat refuses to remove the only one or to give them another role. Service accounts do not count.
   Downbeat limits invites: 20 may wait at a time, and it sends at most 20 invite emails a day for an account and 3 a day to one address.
 ---
@@ -15,11 +15,11 @@ description: |-
 
 A person's access to the Downbeat account. Needs an `admin` key.
 
-Creating it invites the person: Downbeat emails them a link that works once, for 7 days, and they join when they open it and confirm. If the address belongs to a member already, or an invite to it waits, no email is sent: Terraform takes over what is there and sets the role.
+Creating it invites the person: Downbeat emails them a link that works once, for 7 days, and they join when they open it and confirm. If the address belongs to a member already, or an invite to it waits, creating it fails and changes nothing. Import that person first: the next plan then shows any change of their role before it happens.
 
-An invite that ran out, or was cancelled in the interface, is sent again on the next apply, and so is one to a member who was removed or left.
+When an invite ran out or was cancelled in the interface, or the member was removed or left, the next apply invites the person again.
 
-~> **This acts on a real person's access.** Destroying the resource, or taking it out of the configuration, removes the member at once, also one who was there before Terraform, or cancels their invite. Taking over an admin with a lower `role` takes their admin rights away. To stop managing someone without removing them, use a `removed` block with `destroy = false`, or `terraform state rm`.
+~> **This acts on a real person's access.** Destroying the resource, or taking it out of the configuration, removes the member at once, also one who was there before Terraform and was imported, or cancels their invite. To stop managing someone without removing them, use a `removed` block with `destroy = false`, or `terraform state rm`.
 
 An account always has an admin: Downbeat refuses to remove the only one or to give them another role. Service accounts do not count.
 
@@ -28,17 +28,29 @@ Downbeat limits invites: 20 may wait at a time, and it sends at most 20 invite e
 ## Example Usage
 
 ```terraform
-# Sends Sam an invite, unless they are a member already.
+# Sends Sam an invite.
 resource "downbeat_member" "sam" {
   email = "sam@example.com"
   role  = "editor"
 }
 
+# Alex is a member already, so they are imported. The plan shows whether that
+# changes their role.
+import {
+  to = downbeat_member.alex
+  id = "alex@example.com"
+}
+
+resource "downbeat_member" "alex" {
+  email = "alex@example.com"
+  role  = "admin"
+}
+
 # A whole team. Taking somebody out of the map removes them from the account.
 resource "downbeat_member" "team" {
   for_each = {
-    "alex@example.com" = "admin"
-    "kim@example.com"  = "viewer"
+    "kim@example.com"   = "editor"
+    "robin@example.com" = "viewer"
   }
 
   email = each.key
@@ -51,7 +63,7 @@ resource "downbeat_member" "team" {
 
 ### Required
 
-- `email` (String) The person's address. Upper and lower case are the same. Another address is another person: changing it removes this one, or cancels their invite, and invites the other.
+- `email` (String) The person's address. Upper and lower case are the same. Another address is another person: changing it removes this one, or cancels their invite, and invites the other, who must not be a member or invited yet.
 - `role` (String) What they can do: `viewer`, `editor` or `admin`. A member's role changes at once. An invite cannot change, so Terraform cancels it and sends a new one: the person gets another email, and the link in the older one stops working.
 
 ### Read-Only

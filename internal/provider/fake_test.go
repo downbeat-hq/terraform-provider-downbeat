@@ -242,8 +242,12 @@ func (c *resourceTF) try(set map[string]any) (changed bool, problem string) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
+	before := c.state
 	c.state = c.decode(done.NewState)
 	if p := problems(done.Diagnostics); p != "" {
+		if c.state.IsNull() {
+			c.state = before // Terraform does not let a change that fails remove it
+		}
 		return true, p
 	}
 	after := c.attrs(c.state)
