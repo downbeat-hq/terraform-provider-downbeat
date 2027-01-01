@@ -189,6 +189,8 @@ func TestAccMemberInvite(t *testing.T) {
 				ImportState:       true,
 				ImportStateId:     email,
 				ImportStateVerify: true,
+				// The 7 days start anew when the email goes out, a moment later.
+				ImportStateVerifyIgnore: []string{"expires_at"},
 			},
 			{
 				Config:           memberConfig(email, "editor"),
