@@ -123,7 +123,7 @@ func TestParityNotices(t *testing.T) {
 			api.schema("CheckPatch").Properties["colour"] = &apiSchema{}
 		}, "downbeat_check lacks colour"},
 		{"a new nested field", func(api apiDoc, _ skips) {
-			api.schema("StatusPageCheck").Properties["hidden"] = &apiSchema{}
+			api.schema("StatusPageCheckInput").Properties["hidden"] = &apiSchema{}
 		}, "downbeat_status_page lacks checks.hidden"},
 		{"a field that can only be read", func(api apiDoc, _ skips) {
 			api.schema("NewStatusPage").Properties["url"] = &apiSchema{}
@@ -162,6 +162,7 @@ func TestParityNotices(t *testing.T) {
 		}, "downbeat_member does not show colour"},
 		{"a listed field of an answer that is gone", func(api apiDoc, _ skips) {
 			delete(api.schema("StatusPage").Properties, "updated_at")
+			delete(api.schema("StatusPageDetail").Properties, "updated_at")
 		}, "notShown has downbeat_status_page updated_at, which is not missing"},
 	} {
 		api, skip := readAPI(t), allSkips()
