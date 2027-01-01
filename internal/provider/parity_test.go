@@ -17,15 +17,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // The provider can do everything in the API that is configuration. These
 // tests hold it to that: they compare the provider's code with
 // api/openapi.json, a copy of the API's public description ("make api"
 // fetches it again). Whatever the API gets next, a resource or data source
-// has to use it, or it goes on one of the two lists below with a reason.
+// has to use it, or it goes on one of the lists below with a reason.
+//
+// Out of scope: a value that the API no longer takes and a validator still
+// does, and limits such as the length of a name.
 
 // notInTerraform are the operations that no resource or data source uses, by
 // operationId.
@@ -52,130 +59,216 @@ var notInTerraform = map[string]string{
 }
 
 // notInResource are the fields of request bodies that a resource lacks, as
-// "resource field", with a dot before a nested field.
+// "resource field", with a dot before a nested field. A value of a field that
+// the resource refuses and the API takes is "resource field=value".
 var notInResource = map[string]string{
 	"downbeat_check alert_email":  "alert_emails with one address is the same",
 	"downbeat_channel all_checks": "an action on the checks there are when the channel is made, not a setting of the channel",
 }
 
+// notShown are the fields of answers that neither the resource nor the data
+// source of that name shows, written the same way.
+var notShown = map[string]string{
+	"downbeat_api_key keys":           "the list that the resource finds its key in",
+	"downbeat_api_key revoked_at":     "a revoked key leaves the state",
+	"downbeat_service_account keys":   "downbeat_api_key manages them",
+	"downbeat_me email":               "of a person who is signed in, and the provider has a key",
+	"downbeat_member joined_at":       "a log of what happened, not configuration",
+	"downbeat_member invited_by":      "a log of what happened, not configuration",
+	"downbeat_member sent_at":         "a log of what happened, not configuration",
+	"downbeat_member undelivered":     "whether the email arrived, not configuration",
+	"downbeat_status_page updated_at": "a log of what happened, not configuration",
+}
+
+// skips are the three lists.
+type skips struct{ ops, fields, answers map[string]string }
+
+func allSkips() skips {
+	return skips{maps.Clone(notInTerraform), maps.Clone(notInResource), maps.Clone(notShown)}
+}
+
 func TestProviderCoversAPI(t *testing.T) {
-	for _, p := range parityProblems(readAPI(t), readProvider(t), notInTerraform, notInResource) {
+	for _, p := range parityProblems(readAPI(t), registered(t), allSkips()) {
 		t.Error(p)
 	}
 }
 
 // The test above must notice what it is there for.
 func TestParityNotices(t *testing.T) {
-	prov := readProvider(t)
+	prov := registered(t)
 	for _, tc := range []struct {
 		name   string
-		change func(api apiDoc, ops, fields map[string]string)
+		change func(api apiDoc, skip skips)
 		want   string
 	}{
-		{"a new operation", func(api apiDoc, _, _ map[string]string) {
+		{"a new operation", func(api apiDoc, _ skips) {
 			api.Paths["/api/v1/things/{id}"] = map[string]apiOperation{"put": {ID: "replaceThing"}}
 		}, "replaceThing (PUT /api/v1/things/{id}) is used by no resource"},
-		{"a new operation on a known path", func(api apiDoc, _, _ map[string]string) {
+		{"a new operation on a known path", func(api apiDoc, _ skips) {
 			api.Paths["/api/v1/checks"]["delete"] = apiOperation{ID: "deleteChecks"}
 		}, "deleteChecks (DELETE /api/v1/checks) is used by no resource"},
-		{"an operation that is gone", func(api apiDoc, _, _ map[string]string) {
+		{"an operation that is gone", func(api apiDoc, _ skips) {
 			delete(api.Paths["/api/v1/checks/{id}"], "patch")
 		}, "uses PATCH /api/v1/checks/{}, which the API does not have"},
-		{"a new field", func(api apiDoc, _, _ map[string]string) {
+		{"a new field", func(api apiDoc, _ skips) {
 			api.schema("CheckPatch").Properties["colour"] = &apiSchema{}
 		}, "downbeat_check lacks colour"},
-		{"a new nested field", func(api apiDoc, _, _ map[string]string) {
+		{"a new nested field", func(api apiDoc, _ skips) {
 			api.schema("StatusPageCheck").Properties["hidden"] = &apiSchema{}
 		}, "downbeat_status_page lacks checks.hidden"},
-		{"a field that can only be read", func(api apiDoc, _, _ map[string]string) {
+		{"a field that can only be read", func(api apiDoc, _ skips) {
 			api.schema("NewStatusPage").Properties["url"] = &apiSchema{}
 		}, "downbeat_status_page lacks url"},
-		{"a listed operation that is gone", func(api apiDoc, _, _ map[string]string) {
+		{"a listed operation that is gone", func(api apiDoc, _ skips) {
 			delete(api.Paths["/api/v1/checks/{id}/events"], "get")
 		}, "notInTerraform has listEvents, which the API does not have"},
-		{"a listed operation that is used", func(_ apiDoc, ops, _ map[string]string) {
-			ops["getCheck"] = "x"
+		{"a listed operation that is used", func(_ apiDoc, skip skips) {
+			skip.ops["getCheck"] = "x"
 		}, "notInTerraform has getCheck, which is used"},
-		{"a listed field that is gone", func(api apiDoc, _, _ map[string]string) {
+		{"a listed field that is gone", func(api apiDoc, _ skips) {
 			delete(api.schema("NewChannel").Properties, "all_checks")
 		}, "notInResource has downbeat_channel all_checks, which is not missing"},
-		{"a listed field that is there", func(_ apiDoc, _, fields map[string]string) {
-			fields["downbeat_check name"] = "x"
+		{"a listed field that is there", func(_ apiDoc, skip skips) {
+			skip.fields["downbeat_check name"] = "x"
 		}, "notInResource has downbeat_check name, which is not missing"},
-		{"no reason", func(_ apiDoc, ops, _ map[string]string) {
-			ops["listPings"] = ""
+		{"no reason", func(_ apiDoc, skip skips) {
+			skip.ops["listPings"] = ""
 		}, "notInTerraform gives no reason for listPings"},
+		{"a new value", func(api apiDoc, _ skips) {
+			role := api.schema("NewInvite").Properties["role"]
+			role.Enum = append(role.Enum, "owner")
+		}, "downbeat_member lacks role=owner"},
+		{"a new nested value", func(api apiDoc, _ skips) {
+			op := api.schema("Assertion").Properties["op"]
+			op.Enum = append(op.Enum, "~")
+		}, "downbeat_check lacks assertions.op=~"},
+		{"a new field in an answer", func(api apiDoc, _ skips) {
+			api.schema("Window").Properties["colour"] = &apiSchema{}
+		}, "downbeat_maintenance_window does not show colour"},
+		{"a new nested field in an answer", func(api apiDoc, _ skips) {
+			api.schema("ClusterAgent").Properties["colour"] = &apiSchema{}
+		}, "downbeat_cluster does not show agents.colour"},
+		{"a new field in a list", func(api apiDoc, _ skips) {
+			api.schema("Member").Properties["colour"] = &apiSchema{}
+		}, "downbeat_member does not show colour"},
+		{"a listed field of an answer that is gone", func(api apiDoc, _ skips) {
+			delete(api.schema("StatusPage").Properties, "updated_at")
+		}, "notShown has downbeat_status_page updated_at, which is not missing"},
 	} {
-		api, ops, fields := readAPI(t), maps.Clone(notInTerraform), maps.Clone(notInResource)
-		tc.change(api, ops, fields)
-		got := parityProblems(api, prov, ops, fields)
+		api, skip := readAPI(t), allSkips()
+		tc.change(api, skip)
+		got := parityProblems(api, prov, skip)
 		if !slices.ContainsFunc(got, func(p string) bool { return strings.Contains(p, tc.want) }) {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
 
+// Code that the provider does not register counts for nothing.
+func TestParityNoticesUnregistered(t *testing.T) {
+	p, ctx := &downbeatProvider{}, context.Background()
+	for _, tc := range []struct{ typ, want string }{
+		{"memberResource", "listMembers (GET /api/v1/members) is used by no resource"},
+		{"clusterDataSource", "getCluster (GET /api/v1/clusters/{id}) is used by no resource"},
+	} {
+		resources := slices.DeleteFunc(p.Resources(ctx), func(f func() resource.Resource) bool { return goType(f()) == tc.typ })
+		sources := slices.DeleteFunc(p.DataSources(ctx), func(f func() datasource.DataSource) bool { return goType(f()) == tc.typ })
+		got := parityProblems(readAPI(t), readProvider(t, resources, sources), allSkips())
+		if !slices.ContainsFunc(got, func(p string) bool { return strings.Contains(p, tc.want) }) {
+			t.Errorf("without %s: got %q, want %q", tc.typ, got, tc.want)
+		}
+	}
+}
+
 // parityProblems compares the two sides and returns what is wrong.
-func parityProblems(api apiDoc, prov providerUse, skipOps, skipFields map[string]string) (out []string) {
+func parityProblems(api apiDoc, prov map[string]typeUse, skip skips) (out []string) {
 	add := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
 
-	ops, ids := map[string]apiOperation{}, map[string]bool{}
+	// Operations.
+	ops, unused, ids := map[string]apiOperation{}, map[string]bool{}, map[string]bool{}
 	for path, methods := range api.Paths {
 		for method, op := range methods {
 			key := strings.ToUpper(method) + " " + pathParam.ReplaceAllString(path, "{}")
 			ops[key], ids[op.ID] = op, true
-			used := prov.uses(key)
-			_, skipped := skipOps[op.ID]
-			switch {
-			case used && skipped:
-				add("notInTerraform has %s, which is used: take it off the list", op.ID)
-			case !used && !skipped:
-				add("%s (%s %s) is used by no resource or data source: add it, or list it in notInTerraform with a reason", op.ID, strings.ToUpper(method), path)
+			used := false
+			for _, use := range prov {
+				used = used || slices.Contains(use.ops, key)
+			}
+			if !used {
+				unused[op.ID] = true
+				if _, ok := skip.ops[op.ID]; !ok {
+					add("%s (%s %s) is used by no resource or data source: add it, or list it in notInTerraform with a reason", op.ID, strings.ToUpper(method), path)
+				}
 			}
 		}
 	}
-	for id, why := range skipOps {
-		if !ids[id] {
+	for id := range skip.ops {
+		switch {
+		case !ids[id]:
 			add("notInTerraform has %s, which the API does not have", id)
-		}
-		if why == "" {
-			add("notInTerraform gives no reason for %s", id)
+		case !unused[id]:
+			add("notInTerraform has %s, which is used: take it off the list", id)
 		}
 	}
-	for typ, keys := range prov.ops {
-		for _, key := range keys {
-			if _, ok := ops[key]; !ok {
+
+	// Fields. An answer may show in the resource or in the data source.
+	fields, hidden := map[string]bool{}, map[string]int{}
+	named := map[string]int{}
+	for _, use := range prov {
+		named[use.name]++
+	}
+	for typ, use := range prov {
+		bodies := 0
+		for _, key := range use.ops {
+			op, ok := ops[key]
+			if !ok {
 				add("%s uses %s, which the API does not have", typ, key)
+			}
+			if op.RequestBody != nil && use.attributes != nil {
+				bodies++
+				for _, f := range api.missing(op.RequestBody.Content["application/json"].Schema, use.attributes, "") {
+					fields[use.name+" "+f] = true
+				}
+			}
+		}
+		if bodies == 0 && use.attributes != nil {
+			add("%s (%s) sends no request body: the test cannot see what it uses", use.name, typ)
+		}
+		for f := range api.hidden(ops, prov, use) {
+			hidden[use.name+" "+f]++
+		}
+	}
+	answers := map[string]bool{}
+	for f, n := range hidden {
+		if name, _, _ := strings.Cut(f, " "); n == named[name] {
+			answers[f] = true
+		}
+	}
+	for _, l := range []struct {
+		list, problem, verb string
+		missing             map[string]bool
+		skip                map[string]string
+	}{
+		{"notInResource", "the API takes it", " lacks ", fields, skip.fields},
+		{"notShown", "the API answers with it", " does not show ", answers, skip.answers},
+	} {
+		for f := range l.missing {
+			if _, ok := l.skip[f]; !ok {
+				add("%s: %s. Add it, or list it in %s with a reason", strings.Replace(f, " ", l.verb, 1), l.problem, l.list)
+			}
+		}
+		for f := range l.skip {
+			if !l.missing[f] {
+				add("%s has %s, which is not missing", l.list, f)
 			}
 		}
 	}
 
-	missing := map[string]bool{}
-	for typ, res := range prov.resources {
-		bodies := 0
-		for _, key := range prov.ops[typ] {
-			if body := ops[key].RequestBody; body != nil {
-				bodies++
-				for _, f := range api.missing(body.Content["application/json"].Schema, res.attributes, "") {
-					missing[res.name+" "+f] = true
-				}
+	for list, reasons := range map[string]map[string]string{"notInTerraform": skip.ops, "notInResource": skip.fields, "notShown": skip.answers} {
+		for what, why := range reasons {
+			if why == "" {
+				add("%s gives no reason for %s", list, what)
 			}
-		}
-		if bodies == 0 {
-			add("%s (%s) sends no request body: the test cannot see what it uses", res.name, typ)
-		}
-	}
-	for f := range missing {
-		if _, ok := skipFields[f]; !ok {
-			add("%s: the API takes it. Add it, or list it in notInResource with a reason", strings.Replace(f, " ", " lacks ", 1))
-		}
-	}
-	for f, why := range skipFields {
-		if !missing[f] {
-			add("notInResource has %s, which is not missing", f)
-		}
-		if why == "" {
-			add("notInResource gives no reason for %s", f)
 		}
 	}
 	slices.Sort(out)
@@ -194,12 +287,15 @@ type apiDoc struct {
 }
 
 type apiOperation struct {
-	ID          string `json:"operationId"`
-	RequestBody *struct {
-		Content map[string]struct {
-			Schema *apiSchema `json:"schema"`
-		} `json:"content"`
-	} `json:"requestBody"`
+	ID          string             `json:"operationId"`
+	RequestBody *apiBody           `json:"requestBody"`
+	Responses   map[string]apiBody `json:"responses"`
+}
+
+type apiBody struct {
+	Content map[string]struct {
+		Schema *apiSchema `json:"schema"`
+	} `json:"content"`
 }
 
 type apiSchema struct {
@@ -209,6 +305,7 @@ type apiSchema struct {
 	AllOf      []*apiSchema          `json:"allOf"`
 	AnyOf      []*apiSchema          `json:"anyOf"`
 	OneOf      []*apiSchema          `json:"oneOf"`
+	Enum       []any                 `json:"enum"`
 }
 
 func readAPI(t *testing.T) apiDoc {
@@ -229,13 +326,19 @@ func readAPI(t *testing.T) apiDoc {
 
 func (api apiDoc) schema(name string) *apiSchema { return api.Components.Schemas[name] }
 
-// missing returns the fields of s that cannot be set with attrs.
-func (api apiDoc) missing(s *apiSchema, attrs map[string]schema.Attribute, prefix string) (out []string) {
-	if s == nil {
-		return nil
+// resolve follows a reference.
+func (api apiDoc) resolve(s *apiSchema) *apiSchema {
+	for s != nil && s.Ref != "" {
+		s = api.schema(strings.TrimPrefix(s.Ref, "#/components/schemas/"))
 	}
-	if s.Ref != "" {
-		return api.missing(api.schema(strings.TrimPrefix(s.Ref, "#/components/schemas/")), attrs, prefix)
+	return s
+}
+
+// missing returns the fields of s that cannot be set with attrs, and the
+// values of text fields that their validators refuse.
+func (api apiDoc) missing(s *apiSchema, attrs map[string]schema.Attribute, prefix string) (out []string) {
+	if s = api.resolve(s); s == nil {
+		return nil
 	}
 	for _, part := range slices.Concat(s.AllOf, s.AnyOf, s.OneOf, []*apiSchema{s.Items}) {
 		out = append(out, api.missing(part, attrs, prefix)...)
@@ -255,6 +358,12 @@ func (api apiDoc) missing(s *apiSchema, attrs map[string]schema.Attribute, prefi
 			out = append(out, api.missing(field, a.NestedObject.Attributes, prefix+name+".")...)
 		case schema.MapNestedAttribute:
 			out = append(out, api.missing(field, a.NestedObject.Attributes, prefix+name+".")...)
+		case schema.StringAttribute:
+			for _, v := range api.resolve(field).Enum {
+				if v, ok := v.(string); ok && refuses(a, v) {
+					out = append(out, prefix+name+"="+v)
+				}
+			}
 		default: // plain: whatever fields the API has inside are missing
 			out = append(out, api.missing(field, nil, prefix+name+".")...)
 		}
@@ -262,29 +371,87 @@ func (api apiDoc) missing(s *apiSchema, attrs map[string]schema.Attribute, prefi
 	return out
 }
 
-// ---- the provider's side, read from its code ----
-
-// providerUse is what the types of this package do, by Go type.
-type providerUse struct {
-	ops       map[string][]string // "GET /api/v1/checks/{}"
-	resources map[string]resourceUse
+func refuses(a schema.StringAttribute, v string) bool {
+	var resp validator.StringResponse
+	for _, val := range a.Validators {
+		val.ValidateString(context.Background(), validator.StringRequest{ConfigValue: types.StringValue(v)}, &resp)
+	}
+	return resp.Diagnostics.HasError()
 }
 
-type resourceUse struct {
-	name       string // downbeat_check
-	attributes map[string]schema.Attribute
-}
-
-func (u providerUse) uses(op string) bool {
-	for _, ops := range u.ops {
-		if slices.Contains(ops, op) {
-			return true
+// hidden returns the fields that use does not show, of the answers to the
+// operations that the types of its name use.
+func (api apiDoc) hidden(ops map[string]apiOperation, prov map[string]typeUse, use typeUse) map[string]bool {
+	out := map[string]bool{}
+	for _, other := range prov {
+		if other.name != use.name {
+			continue
+		}
+		for _, key := range other.ops {
+			for status, answer := range ops[key].Responses {
+				s := api.resolve(answer.Content["application/json"].Schema)
+				if s == nil || status[0] != '2' {
+					continue
+				}
+				if len(s.Properties) == 1 { // {"checks": […]}
+					for _, list := range s.Properties {
+						if list.Items != nil {
+							s = list.Items
+						}
+					}
+				}
+				api.notIn(s, use.shows, "", out)
+			}
 		}
 	}
-	return false
+	return out
 }
 
-func readProvider(t *testing.T) providerUse {
+// notIn adds the fields of s that typ does not have to out.
+func (api apiDoc) notIn(s *apiSchema, typ attr.Type, prefix string, out map[string]bool) {
+	if s = api.resolve(s); s == nil {
+		return
+	}
+	if list, ok := typ.(attr.TypeWithElementType); ok {
+		typ = list.ElementType()
+	}
+	for _, part := range slices.Concat(s.AllOf, s.AnyOf, s.OneOf, []*apiSchema{s.Items}) {
+		api.notIn(part, typ, prefix, out)
+	}
+	object, _ := typ.(attr.TypeWithAttributeTypes)
+	for name, field := range s.Properties {
+		var has attr.Type
+		if object != nil {
+			has = object.AttributeTypes()[name]
+		}
+		if has == nil {
+			out[prefix+name] = true
+			continue
+		}
+		api.notIn(field, has, prefix+name+".", out)
+	}
+}
+
+// ---- the provider's side, read from its code ----
+
+// typeUse is what a resource or data source does.
+type typeUse struct {
+	name       string                      // downbeat_check
+	ops        []string                    // "GET /api/v1/checks/{}"
+	attributes map[string]schema.Attribute // of a resource
+	shows      attr.Type
+}
+
+func goType(v any) string { return reflect.TypeOf(v).Elem().Name() }
+
+// registered is readProvider for all that the provider has.
+func registered(t *testing.T) map[string]typeUse {
+	p, ctx := &downbeatProvider{}, context.Background()
+	return readProvider(t, p.Resources(ctx), p.DataSources(ctx))
+}
+
+// readProvider returns what these resources and data sources do, by Go type.
+func readProvider(t *testing.T, resources []func() resource.Resource, sources []func() datasource.DataSource) map[string]typeUse {
 	t.Helper()
 	// What each method of the client calls: c.do(ctx, http.MethodGet, "/api/…"+…, …).
 	calls := map[string][]string{}
@@ -306,29 +473,41 @@ func readProvider(t *testing.T) providerUse {
 		})
 	}
 
-	// Which of those methods each type here calls: r.client.GetCheck(…).
-	use := providerUse{ops: map[string][]string{}, resources: map[string]resourceUse{}}
-	for _, fn := range methods(t, ".") {
-		recv := receiver(fn)
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if sel, isSel := callee(call, ok); isSel {
-				if on, ok := sel.X.(*ast.SelectorExpr); ok && on.Sel.Name == "client" {
-					use.ops[recv] = append(use.ops[recv], calls[sel.Sel.Name]...)
-				}
-			}
-			return true
-		})
-	}
-
-	ctx := context.Background()
-	for _, newResource := range (&downbeatProvider{}).Resources(ctx) {
+	ctx, use := context.Background(), map[string]typeUse{}
+	for _, newResource := range resources {
 		r := newResource()
 		var meta resource.MetadataResponse
 		r.Metadata(ctx, resource.MetadataRequest{ProviderTypeName: "downbeat"}, &meta)
 		var sr resource.SchemaResponse
 		r.Schema(ctx, resource.SchemaRequest{}, &sr)
-		use.resources[reflect.TypeOf(r).Elem().Name()] = resourceUse{name: meta.TypeName, attributes: sr.Schema.Attributes}
+		use[goType(r)] = typeUse{name: meta.TypeName, attributes: sr.Schema.Attributes, shows: sr.Schema.Type()}
+	}
+	for _, newSource := range sources {
+		d := newSource()
+		var meta datasource.MetadataResponse
+		d.Metadata(ctx, datasource.MetadataRequest{ProviderTypeName: "downbeat"}, &meta)
+		var sr datasource.SchemaResponse
+		d.Schema(ctx, datasource.SchemaRequest{}, &sr)
+		use[goType(d)] = typeUse{name: meta.TypeName, shows: sr.Schema.Type()}
+	}
+
+	// Which of those methods each of them calls: r.client.GetCheck(…).
+	for _, fn := range methods(t, ".") {
+		typ := receiver(fn)
+		u, ok := use[typ]
+		if !ok {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if sel, isSel := callee(call, ok); isSel {
+				if on, ok := sel.X.(*ast.SelectorExpr); ok && on.Sel.Name == "client" {
+					u.ops = append(u.ops, calls[sel.Sel.Name]...)
+				}
+			}
+			return true
+		})
+		use[typ] = u
 	}
 	return use
 }
