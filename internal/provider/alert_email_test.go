@@ -212,31 +212,103 @@ func TestAlertEmailDestroy(t *testing.T) {
 			t.Fatalf("%s: still on", tc.what)
 		}
 	}
+
+	// The state has it as off and not listed, so without an id.
+	for _, on := range []bool{false, true} {
+		api, a := ops(0, false)
+		tf := newResourceTF(t, "downbeat_alert_email", api)
+		tf.apply(runDetails(false))
+		tf.want("off", map[string]any{"id": nil})
+		var want []string
+		if on { // by hand, once a check alerted it
+			a.Checks, a.IncludeRunDetails = 1, true
+			want = []string{"PATCH /7 false"}
+		}
+		if p := tf.destroy(); p != "" {
+			t.Fatal(p)
+		}
+		api.sent(t, fmt.Sprintf("off and no id, now on %v", on), want...)
+		if a.IncludeRunDetails {
+			t.Fatal("switched on by hand, and still on")
+		}
+	}
 }
 
-func TestAlertEmailAddress(t *testing.T) {
-	api, _ := ops(1, true)
-	tf := newResourceTF(t, "downbeat_alert_email", api)
-	if p := tf.importID("Ops@Example.com"); p != "" {
-		t.Fatal(p)
-	}
-	tf.want("imported", map[string]any{"id": 7, "email": "Ops@Example.com", "include_run_details": true})
-	tf.apply(runDetails(true)) // fails if it would replace it
-	tf.want("another case", map[string]any{"id": 7, "email": "ops@example.com"})
-	api.sent(t, "another case")
+// Two addresses that differ only in upper and lower case are two, each with
+// its own id and setting.
+func TestAlertEmailCase(t *testing.T) {
+	lower := &client.AlertEmail{ID: 7, Email: "ops@example.com", Checks: 1}
+	upper := &client.AlertEmail{ID: 8, Email: "Ops@example.com", Checks: 1, Confirmed: true}
+	on := func(email string) map[string]any { return map[string]any{"email": email, "include_run_details": true} }
+	for _, tc := range []struct {
+		from, to *client.AlertEmail
+		rows     []*client.AlertEmail
+	}{
+		{lower, upper, []*client.AlertEmail{lower, upper}},
+		{upper, lower, []*client.AlertEmail{lower, upper}},
+		{lower, upper, []*client.AlertEmail{upper, lower}},
+	} {
+		lower.IncludeRunDetails, upper.IncludeRunDetails = false, false
+		what := tc.from.Email + " to " + tc.to.Email
+		api := &fakeAddresses{all: tc.rows}
+		tf := newResourceTF(t, "downbeat_alert_email", api)
+		tf.apply(on(tc.from.Email))
+		tf.want(what, map[string]any{"id": tc.from.ID, "confirmed": tc.from.Confirmed})
+		settled(t, tf, what, on(tc.from.Email))
 
-	plan, _ := tf.plan(map[string]any{"email": "dev@example.com", "include_run_details": true})
-	if len(plan.RequiresReplace) != 1 {
-		t.Fatalf("another address: replace %v", plan.RequiresReplace)
+		if plan, _ := tf.plan(on(tc.to.Email)); len(plan.RequiresReplace) != 1 {
+			t.Fatalf("%s: replace %v", what, plan.RequiresReplace)
+		}
+		if p := tf.destroy(); p != "" {
+			t.Fatal(p)
+		}
+		tf.apply(on(tc.to.Email))
+		api.sent(t, what, fmt.Sprintf("PATCH /%d true", tc.from.ID), fmt.Sprintf("PATCH /%d false", tc.from.ID), fmt.Sprintf("PATCH /%d true", tc.to.ID))
+		tf.want(what, map[string]any{"id": tc.to.ID, "confirmed": tc.to.Confirmed})
+		settled(t, tf, what, on(tc.to.Email))
 	}
-	if p := tf.importID("nobody@example.com"); p != "" || !tf.state.IsNull() {
-		t.Fatalf("nobody: %q, %s", p, tf.state)
+
+	// Another spelling is not listed, and the error names those that are.
+	tf := newResourceTF(t, "downbeat_alert_email", &fakeAddresses{all: []*client.AlertEmail{lower, upper}})
+	if _, p := tf.try(on("OPS@example.com")); !strings.Contains(p, "No check alerts OPS@example.com") || !strings.Contains(p, "ops@example.com and Ops@example.com. Upper and lower case have to match") {
+		t.Fatalf("another spelling: %q", p)
+	}
+	if _, p := tf.try(on("nobody@example.com")); !strings.Contains(p, "No check alerts nobody@example.com") || strings.Contains(p, "pper and lower case") {
+		t.Fatalf("nobody: %q", p)
+	}
+}
+
+func TestAlertEmailImport(t *testing.T) {
+	api, a := ops(1, true)
+	tf := newResourceTF(t, "downbeat_alert_email", api)
+	for _, on := range []bool{true, false} {
+		a.IncludeRunDetails = on
+		if p := tf.importID(" ops@example.com "); p != "" {
+			t.Fatal(p)
+		}
+		tf.want("imported", map[string]any{"id": 7, "email": "ops@example.com", "confirmed": true, "checks": 1, "include_run_details": on})
+		if tf.apply(runDetails(on)) {
+			t.Fatalf("%v: not an empty plan after the import", on)
+		}
+	}
+	api.sent(t, "imports")
+	for _, email := range []string{"Ops@example.com", "nobody@example.com"} {
+		if p := tf.importID(email); p != "" || !tf.state.IsNull() {
+			t.Fatalf("%s: %q, %s", email, p, tf.state)
+		}
 	}
 	if p := tf.importID("7"); !strings.Contains(p, "by the address itself") {
 		t.Fatalf("an id: %q", p)
 	}
-	if p := tf.invalid(map[string]any{"email": "Ops <ops@example.com>", "include_run_details": true}); !strings.Contains(p, "plain email address") {
-		t.Fatalf("with a name: %q", p)
+}
+
+func TestAlertEmailInvalid(t *testing.T) {
+	api, _ := ops(1, true)
+	tf := newResourceTF(t, "downbeat_alert_email", api)
+	for _, email := range []string{"Ops <ops@example.com>", " ops@example.com", "ops@example.com ", "ops"} {
+		if p := tf.invalid(map[string]any{"email": email, "include_run_details": true}); !strings.Contains(p, "plain email address") {
+			t.Errorf("%q: %q", email, p)
+		}
 	}
 }
 
@@ -246,6 +318,7 @@ func TestAccAlertEmail(t *testing.T) {
 	c := onlyLocal(t)
 	name := strings.ToLower(acctest.RandomWithPrefix("tf-acc"))
 	a, b := name+"-a@example.com", name+"-b@example.com"
+	upperB := strings.ToUpper(name) + "-b@example.com" // another address for Downbeat
 	check := func(id string, emails ...string) string {
 		return fmt.Sprintf("resource \"downbeat_check\" %q {\n  name = \"%s %s\"\n  interval_seconds = 3600\n  alert_emails = [%s]\n}\n",
 			id, name, id, strings.Join(emails, ", "))
@@ -254,7 +327,7 @@ func TestAccAlertEmail(t *testing.T) {
 	details := func(email string, on bool, more string) string {
 		return fmt.Sprintf("resource \"downbeat_alert_email\" \"e\" {\n  email = %s\n  include_run_details = %v\n  %s\n}\n", email, on, more)
 	}
-	// What the API lists of the two addresses, and whether their details are on.
+	// What the API lists of the addresses, and whether their details are on.
 	lists := func(want map[string]bool) resource.TestCheckFunc {
 		return func(*terraform.State) error {
 			list, err := c.ListAlertEmails(context.Background())
@@ -263,7 +336,7 @@ func TestAccAlertEmail(t *testing.T) {
 			}
 			got := map[string]bool{}
 			for _, x := range list {
-				if x.Email == a || x.Email == b {
+				if strings.Contains(strings.ToLower(x.Email), name) {
 					got[x.Email] = x.IncludeRunDetails
 				}
 			}
@@ -288,6 +361,10 @@ func TestAccAlertEmail(t *testing.T) {
 				ExpectError: regexp.MustCompile(`No check alerts`),
 			},
 			{
+				Config:      check("x", q(upperB)) + details(q(b), true, "depends_on = [downbeat_check.x]"),
+				ExpectError: regexp.MustCompile(`Upper\s+and\s+lower\s+case\s+have\s+to\s+match`),
+			},
+			{
 				Config: check("x", q(a)) + details(fromX, true, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(lists(map[string]bool{a: true}),
 					resource.TestCheckResourceAttr("downbeat_alert_email.e", "checks", "1"),
@@ -295,11 +372,22 @@ func TestAccAlertEmail(t *testing.T) {
 				),
 			},
 			{
-				ResourceName: "downbeat_alert_email.e", ImportState: true, ImportStateId: strings.ToUpper(a),
-				ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "id", ImportStateVerifyIgnore: []string{"email"},
+				ResourceName: "downbeat_alert_email.e", ImportState: true, ImportStateId: a,
+				ImportStateVerify: true, ImportStateVerifyIdentifierAttribute: "id",
 			},
 			{
 				// The check alerts another address.
+				Config:           check("x", q(b)) + details(fromX, true, ""),
+				ConfigPlanChecks: plans(plancheck.ResourceActionReplace),
+				Check:            lists(map[string]bool{b: true}),
+			},
+			{
+				// Only upper and lower case change, and back.
+				Config:           check("x", q(upperB)) + details(fromX, true, ""),
+				ConfigPlanChecks: plans(plancheck.ResourceActionReplace),
+				Check:            lists(map[string]bool{upperB: true}),
+			},
+			{
 				Config:           check("x", q(b)) + details(fromX, true, ""),
 				ConfigPlanChecks: plans(plancheck.ResourceActionReplace),
 				Check:            lists(map[string]bool{b: true}),

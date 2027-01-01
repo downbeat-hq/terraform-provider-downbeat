@@ -5,7 +5,7 @@ subcategory: ""
 description: |-
   The settings of an email address that checks alert. Needs an editor key.
   This does not add the address: list it in the alert_emails of a downbeat_check. To switch the run details on, a check has to alert the address first, so take email from the check, as in the example, or use depends_on.
-  The setting belongs to the address, not to a check, so use one resource for each address, however many checks alert it. With two, destroying one switches the run details off for the other too, until the next apply.
+  The setting belongs to the address, not to a check, so use one resource for each address, however many checks alert it. With two resources for one address, destroying one switches the run details off for the other too, until the next apply. Upper and lower case count: Ops@example.com and ops@example.com are two addresses here.
   Creating it changes an address that is there already, also one that was set in the interface. Destroying it switches the run details off; the checks go on alerting the address.
 ---
 
@@ -15,7 +15,7 @@ The settings of an email address that checks alert. Needs an `editor` key.
 
 This does not add the address: list it in the `alert_emails` of a `downbeat_check`. To switch the run details on, a check has to alert the address first, so take `email` from the check, as in the example, or use `depends_on`.
 
-The setting belongs to the address, not to a check, so use one resource for each address, however many checks alert it. With two, destroying one switches the run details off for the other too, until the next apply.
+The setting belongs to the address, not to a check, so use one resource for each address, however many checks alert it. With two resources for one address, destroying one switches the run details off for the other too, until the next apply. Upper and lower case count: `Ops@example.com` and `ops@example.com` are two addresses here.
 
 Creating it changes an address that is there already, also one that was set in the interface. Destroying it switches the run details off; the checks go on alerting the address.
 
@@ -62,14 +62,14 @@ resource "downbeat_alert_email" "finance" {
 
 ### Required
 
-- `email` (String) The address, as in a check's `alert_emails`. Upper and lower case are the same. Changing it to another address switches the run details of this one off, and sets those of the other.
+- `email` (String) The address, spelled as in the check's `alert_emails`, upper and lower case included. Changing it to another address switches the run details of this one off, and sets those of the other.
 - `include_run_details` (Boolean) Whether alerts to this address also carry the link to the run and the end of its output (at most 10 lines and 1,000 characters). Whoever reads the alerts sees that text.
 
 ### Read-Only
 
 - `checks` (Number) How many checks alert the address. As of the last refresh.
-- `confirmed` (Boolean) Whether someone has confirmed the address. It gets no alerts before that. Null while it is not in use.
-- `id` (Number) The address's id; null while it is not in use. It is not a channel id.
+- `confirmed` (Boolean) Whether someone has confirmed the address. It gets no alerts before that. Null when no check alerts the address and its run details are off.
+- `id` (Number) The address's id. Null when no check alerts the address and its run details are off. It is not a channel id.
 
 ## Import
 

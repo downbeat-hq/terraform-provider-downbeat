@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -65,8 +66,12 @@ func (r *memberResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Required: true,
 				MarkdownDescription: "The person's address. Upper and lower case are the same. " +
 					"Another address is another person: changing it removes this one, or cancels their invite, and invites the other, who must not be a member or invited yet.",
-				Validators:    []validator.String{plainEmail()},
-				PlanModifiers: []planmodifier.String{otherEmailReplaces()},
+				Validators: []validator.String{plainEmail()},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(
+					func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+						resp.RequiresReplace = !sameEmail(req.StateValue.ValueString(), req.PlanValue.ValueString())
+					},
+					"Another address replaces the member.", "Another address replaces the member.")},
 			},
 			"role": schema.StringAttribute{
 				Required: true,
@@ -86,6 +91,12 @@ func (r *memberResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 
 func (r *memberResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.client = resourceClient(req, resp)
+}
+
+// sameEmail compares people's addresses as Downbeat does. The addresses that
+// checks alert are another matter: there, upper and lower case differ.
+func sameEmail(a, b string) bool {
+	return strings.ToLower(strings.TrimSpace(a)) == strings.ToLower(strings.TrimSpace(b))
 }
 
 // person is a member, or else the invite that waits for them.

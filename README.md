@@ -65,7 +65,7 @@ Acceptance tests need `DOWNBEAT_BASE_URL` and an admin key in
 `DOWNBEAT_API_KEY`. They create and destroy their own objects (named
 `tf-acc-...`). Never point them at an account you care about. Those for
 `downbeat_member` and `downbeat_alert_email` send emails, and the first also
-remove people, so they run only against a Downbeat on your own machine, and
+removes people, so they run only against a Downbeat on your own machine, and
 are skipped for any other address.
 
 `TestProviderCoversAPI` compares the provider with

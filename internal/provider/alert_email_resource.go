@@ -9,6 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -27,6 +28,9 @@ func newAlertEmailResource() resource.Resource { return &alertEmailResource{} }
 // it or its run details are on. So an address that is not listed has them off,
 // and only switching them on needs it to be there. Were "off" to need it too,
 // every apply would fail once the last check dropped the address.
+//
+// The API keeps addresses as the checks write them, so two that differ only in
+// upper and lower case are two, each with its own id and setting.
 type alertEmailResource struct{ client *client.Client }
 
 type alertEmailModel struct {
@@ -47,21 +51,22 @@ func (r *alertEmailResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"This does not add the address: list it in the `alert_emails` of a `downbeat_check`. " +
 			"To switch the run details on, a check has to alert the address first, so take `email` from the check, as in the example, or use `depends_on`.\n\n" +
 			"The setting belongs to the address, not to a check, so use one resource for each address, however many checks alert it. " +
-			"With two, destroying one switches the run details off for the other too, until the next apply.\n\n" +
+			"With two resources for one address, destroying one switches the run details off for the other too, until the next apply. " +
+			"Upper and lower case count: `Ops@example.com` and `ops@example.com` are two addresses here.\n\n" +
 			"Creating it changes an address that is there already, also one that was set in the interface. " +
 			"Destroying it switches the run details off; the checks go on alerting the address.",
 		Attributes: map[string]schema.Attribute{
 			// No plan modifiers on the computed ones: switching the run
 			// details off can make the address go, and its id with it.
 			"id": schema.Int64Attribute{
-				Computed: true, MarkdownDescription: "The address's id; null while it is not in use. It is not a channel id.",
+				Computed: true, MarkdownDescription: "The address's id. Null when no check alerts the address and its run details are off. It is not a channel id.",
 			},
 			"email": schema.StringAttribute{
 				Required: true,
-				MarkdownDescription: "The address, as in a check's `alert_emails`. Upper and lower case are the same. " +
+				MarkdownDescription: "The address, spelled as in the check's `alert_emails`, upper and lower case included. " +
 					"Changing it to another address switches the run details of this one off, and sets those of the other.",
 				Validators:    []validator.String{plainEmail()},
-				PlanModifiers: []planmodifier.String{otherEmailReplaces()},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"include_run_details": schema.BoolAttribute{
 				Required: true,
@@ -69,7 +74,7 @@ func (r *alertEmailResource) Schema(_ context.Context, _ resource.SchemaRequest,
 					"Whoever reads the alerts sees that text.",
 			},
 			"confirmed": schema.BoolAttribute{
-				Computed: true, MarkdownDescription: "Whether someone has confirmed the address. It gets no alerts before that. Null while it is not in use.",
+				Computed: true, MarkdownDescription: "Whether someone has confirmed the address. It gets no alerts before that. Null when no check alerts the address and its run details are off.",
 			},
 			"checks": schema.Int64Attribute{
 				Computed: true, MarkdownDescription: "How many checks alert the address. As of the last refresh.",
@@ -89,7 +94,7 @@ func (r *alertEmailResource) find(ctx context.Context, email string) (*client.Al
 		return nil, err
 	}
 	for _, a := range list {
-		if sameEmail(a.Email, email) {
+		if a.Email == email {
 			return &a, nil
 		}
 	}
@@ -116,7 +121,7 @@ func (r *alertEmailResource) set(ctx context.Context, email string, on bool) (*c
 	return &changed, nil
 }
 
-// fill sets everything but the address, which stays as it was written.
+// fill sets everything but the address.
 func (m *alertEmailModel) fill(a *client.AlertEmail) {
 	if a == nil {
 		m.ID, m.Confirmed = types.Int64Null(), types.BoolNull()
@@ -125,6 +130,22 @@ func (m *alertEmailModel) fill(a *client.AlertEmail) {
 	}
 	m.ID, m.Confirmed = types.Int64Value(a.ID), types.BoolValue(a.Confirmed)
 	m.IncludeRunDetails, m.Checks = types.BoolValue(a.IncludeRunDetails), types.Int64Value(int64(a.Checks))
+}
+
+// otherCase says which listed addresses differ from this one only in upper and
+// lower case. It is for an error, so it passes over one of its own.
+func (r *alertEmailResource) otherCase(ctx context.Context, email string) string {
+	list, _ := r.client.ListAlertEmails(ctx)
+	var found []string
+	for _, a := range list {
+		if strings.EqualFold(a.Email, email) {
+			found = append(found, a.Email)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	return "Downbeat has " + strings.Join(found, " and ") + ". Upper and lower case have to match: spell the address as the check does. "
 }
 
 // apply is Create and Update. It returns false after an error.
@@ -137,7 +158,7 @@ func (r *alertEmailResource) apply(ctx context.Context, plan *alertEmailModel, d
 	}
 	if a == nil && on {
 		diags.AddAttributeError(path.Root("email"), "No check alerts "+email,
-			"Nothing was changed. A check has to alert the address before its run details can be switched on: add it to the check's alert_emails. "+
+			"Nothing was changed. "+r.otherCase(ctx, email)+"A check has to alert the address before its run details can be switched on: add it to the check's alert_emails. "+
 				"If a check in this configuration does that, let this resource wait for it, with\n\n"+
 				"  email = one(downbeat_check.<name>.alert_emails)\n\n"+
 				"when that is the check's only address, or else with\n\n"+
