@@ -94,6 +94,21 @@ func TestCheckEmailKeywordsFromTheStart(t *testing.T) {
 	}
 }
 
+// Downbeat switched ping by email on after the last refresh, and the plan only
+// takes a list of keywords away, which the framework does not see as a change.
+func TestCheckEmailSwitchedOn(t *testing.T) {
+	api := fakeChecks("")
+	tf := newResourceTF(t, "downbeat_check", api)
+	tf.apply(check("a", keywords([]any{"ok"}, []any{"failed"}, nil)))
+	tf.want("off", map[string]any{"email_address": nil})
+	if tf.apply(check("a", keywords([]any{"ok"}, []any{"failed"}, nil))) {
+		t.Fatal("an address that is null is not an empty plan")
+	}
+	api.made = fakeChecks(pingAddress).made
+	tf.apply(check("a", keywords([]any{"ok"}, nil, nil))) // fails if null was planned
+	tf.want("on", map[string]any{"email_address": pingAddress})
+}
+
 // State that version 0.1.0 wrote: the plan must be empty, whatever the check
 // has, also without a refresh.
 func TestCheckStateFromBeforeEmail(t *testing.T) {

@@ -235,6 +235,12 @@ func (r *checkResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), types.StringUnknown())...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("unconfirmed_emails"), types.SetUnknown(types.StringType))...)
+	// Downbeat may have switched ping by email on since.
+	var address types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("email_address"), &address)...)
+	if address.IsNull() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("email_address"), types.StringUnknown())...)
+	}
 }
 
 func (r *checkResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
