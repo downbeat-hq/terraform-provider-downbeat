@@ -184,8 +184,9 @@ func (r *checkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"ping_url": schema.StringAttribute{
 				Computed: true, Sensitive: true,
-				MarkdownDescription: "Where the job pings, e.g. `curl -fsS -m 10 --retry 5 $PING_URL`. Anyone with it can ping, so it is sensitive.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+				MarkdownDescription: "Where the job pings, e.g. `curl -fsS -m 10 --retry 7 --retry-all-errors $PING_URL`, which keeps trying for about two minutes. " +
+					"curl before 7.71 does not know `--retry-all-errors`: leave it out there. Anyone with the address can ping, so it is sensitive.",
+				PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"created_at": schema.StringAttribute{
 				Computed: true, MarkdownDescription: "When the check was made (RFC 3339).",

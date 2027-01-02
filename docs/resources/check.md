@@ -102,7 +102,7 @@ resource "downbeat_check" "nas" {
 - `created_at` (String) When the check was made (RFC 3339).
 - `email_address` (String, Sensitive) Where the check takes pings by email: each email to it is a ping. Anyone with it can ping, so it is sensitive. Null while Downbeat has ping by email switched off.
 - `id` (String) The check's id.
-- `ping_url` (String, Sensitive) Where the job pings, e.g. `curl -fsS -m 10 --retry 5 $PING_URL`. Anyone with it can ping, so it is sensitive.
+- `ping_url` (String, Sensitive) Where the job pings, e.g. `curl -fsS -m 10 --retry 7 --retry-all-errors $PING_URL`, which keeps trying for about two minutes. curl before 7.71 does not know `--retry-all-errors`: leave it out there. Anyone with the address can ping, so it is sensitive.
 - `status` (String) As of the last refresh: `new` (waiting for a run that is not overdue: none was reported yet, or the check was resumed after its last run failed or was missed), `up`, `running`, `down` (until a run succeeds) or `paused`. New values can be added.
 - `unconfirmed_emails` (Set of String) Those of `alert_emails` that get no alerts yet, because nobody has confirmed them.
 
